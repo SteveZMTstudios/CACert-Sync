@@ -385,9 +385,11 @@ a {
 
 .ios-btn,
 .download-button {
+  display: inline-block;
   margin-left: 6px;
   padding: 5px 9px;
   font-size: 12px;
+  color: #ffffff;
 }
 
 .ios-icon-btn {
@@ -454,6 +456,7 @@ a {
   -webkit-border-radius: 9px;
   -moz-border-radius: 9px;
   border-radius: 9px;
+  background-color: #eef1f5;
   background-color: rgba(255, 255, 255, 0.5);
   margin: 15px 9px 24px 9px;
   color: #4d4d70;
@@ -630,6 +633,7 @@ body.pinstripe {
 }
 
 .ios-list-item-title {
+  display: block;
   font-size: 15px;
   font-weight: bold;
   color: #000000;
@@ -639,6 +643,7 @@ body.pinstripe {
 }
 
 .ios-list-item-subtitle {
+  display: block;
   font-size: 12px;
   color: #8c8c8c;
   white-space: nowrap;
@@ -649,6 +654,7 @@ body.pinstripe {
 
 /* iOS list arrow/chevron using Cydia base64 chevron asset */
 .ios-list-arrow {
+  display: block;
   position: absolute;
   right: 14px;
   top: 50%;
@@ -990,4 +996,66 @@ body.pinstripe {
 
 .more-toggle-arrow {
   margin-top: -6.5px !important;
+}
+
+/* Chain diagnostics UI */
+.chain-form {
+  margin: 0;
+  padding: 0;
+}
+
+.chain-meta-bar {
+  font-size: 12px;
+  color: #4d5a6d;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  background: #f0f3f8;
+  border: 1px solid #d5dbe5;
+  -webkit-border-radius: 4px;
+     -moz-border-radius: 4px;
+          border-radius: 4px;
+}
+
+.chain-result-list {
+  margin: 6px 0;
+  padding-left: 18px;
+}
+
+.chain-result-item {
+  margin: 5px 0;
+  line-height: 1.4;
+}
+
+.chain-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  font-size: 10px;
+  font-weight: bold;
+  -webkit-border-radius: 3px;
+     -moz-border-radius: 3px;
+          border-radius: 3px;
+  margin-right: 5px;
+  background: #5c7595;
+  color: #ffffff;
+}
+
+.chain-badge-root {
+  background: #2f855a;
+}
+
+.chain-badge-warn {
+  background: #b7791f;
+}
+
+.cert-highlight > a.ios-list-item-link {
+  background-color: #eef6ff;
+}
+
+.w3c-badges {
+  text-align: center;
+  margin: 0 9px 18px 9px;
+}
+
+.w3c-badges a {
+  margin: 0 4px;
 }

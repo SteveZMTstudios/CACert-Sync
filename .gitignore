@@ -24,4 +24,12 @@ temp/
 node_modules
 
 # user 
+docs/*audit*
 .test
+
+# local secrets
+.env
+.dev.vars
+
+# build output
+dist/

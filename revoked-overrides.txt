@@ -1,0 +1,15 @@
+# 人工应急吊销清单 (Manual Revocation Overrides)
+# 自动同步流程只合并本文件，绝不覆盖。
+# 支持格式:
+#   sha256:<64位小写hex>
+#   sha1:<40位小写hex>
+#   md5:<32位小写hex>
+#   spki_sha256:<64位小写hex>
+#   subject_spki_sha256:<64位小写hex>
+#   onecrl:<issuer_der_base64>:<serial_hex>
+
+# eMudhra / emSign 已被主流浏览器移除或停止 TLS 信任的根证书
+sha256:86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b  # emSign ECC Root CA - G3
+sha256:bc4d809b15189d78db3e1d8cf4f9726a795da1643ca5f1358e1ddb0edc0d7eb3  # emSign ECC Root CA - C3
+sha256:125609aa301da0a249b97a8239cb6a34216f44dcac9f3954b14292f2e8c8608f  # emSign Root CA - C1
+sha256:40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367  # emSign Root CA - G1
