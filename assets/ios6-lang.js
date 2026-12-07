@@ -15,7 +15,13 @@ function initLang() {
     var navLang = navigator.language || navigator.userLanguage || '';
     saved = navLang.toLowerCase().indexOf('en') === 0 ? 'en' : 'zh';
   }
-  setLanguage(saved);
+  // Static HTML is already rendered in Chinese; skip 13,000+ node DOM pass unless English is active.
+  if (saved === 'en') {
+    setLanguage('en');
+  } else {
+    currentLang = 'zh';
+    window.currentLang = 'zh';
+  }
 }
 function setLanguage(lang) {
   currentLang = lang;

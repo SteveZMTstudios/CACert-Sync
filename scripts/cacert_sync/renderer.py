@@ -153,16 +153,30 @@ class PageRenderer:
                     "issuer": issuer_disp,
                     "validUntil": valid_until,
                     "file": cert_file_rel,
+                    "fileName": f"{cert_stem}.crt",
                     "sha1": cert.sha1,
                     "sha256": cert.sha256,
+                    "md5": cert.md5,
                     "spkiSha256": cert.spki_sha256,
                     "sources": list(sources),
+                    "sourcesLabel": sources_disp,
                     "purposes": list(purposes),
+                    "version": cert.version,
+                    "serial": cert.serial_hex,
+                    "sigAlg": cert.signature_algorithm,
+                    "issuerFull": cert.full_issuer,
+                    "notBefore": cert.not_before,
+                    "notAfter": cert.not_after,
+                    "subjectFull": cert.full_subject,
+                    "pubkey": pubkey_str,
+                    "keyUsage": cert.key_usage,
+                    "basicConstraints": cert.basic_constraints,
                     "searchText": f"{display_name} {issuer_disp} {valid_until} {search_extra}",
                 }
             )
 
             # Note: <a> only contains inline <span> and <img> elements for strict HTML 4.01 Transitional.
+            # Detail cards are lazy-rendered in pure ES5 from CACERT_INDEX on click (see certs/catalog.html for no-JS).
             cert_list_html.append(
                 f"""        <div class="ios-list-item-container" id="container_{_esc(cert_id)}">
           <a href="{_esc(cert_file_rel)}" class="ios-list-item-link" onclick="return handleItemClick(event, '{_esc(cert_id)}')">
@@ -175,98 +189,6 @@ class PageRenderer:
               <span class="ios-list-arrow"></span>
             </span>
           </a>
-          <div class="cert-card" id="card_{_esc(cert_id)}" style="display: none;">
-            <div class="cert-card-row1">
-              <div class="cert-card-col-left">
-                <img class="cert-card-img" src="assets/settings@128x128.png" width="128" height="128" alt="">
-              </div>
-              <div class="cert-card-col-right">
-                <h2 class="cert-card-title">{_esc(display_name)}</h2>
-                <p class="cert-card-subtitle">{_esc(issuer_disp)}</p>
-                <div class="cert-card-status">
-                  <span class="trusted-icon">&#10003;</span>
-                  <span class="trusted-text">可信</span>
-                </div>
-                <a href="{_esc(cert_file_rel)}" class="cert-card-btn-link" target="_blank"><span class="cert-card-btn" id="btn_{_esc(cert_id)}">下载</span></a>
-              </div>
-            </div>
-            <div class="cert-card-row2">
-              <div class="cert-metadata-row">
-                <span class="meta-label">包含</span>
-                <span class="meta-value">根证书</span>
-              </div>
-              <div class="cert-metadata-row">
-                <span class="meta-label">有效期至</span>
-                <span class="meta-value">{_esc(valid_until)}</span>
-              </div>
-              <div class="cert-metadata-row">
-                <span class="meta-label">文件名</span>
-                <span class="meta-value">{_esc(cert_stem)}.crt</span>
-              </div>
-              <div class="cert-metadata-row">
-                <span class="meta-label">权威来源</span>
-                <span class="meta-value">{_esc(sources_disp)}</span>
-              </div>
-              <a href="javascript:void(0)" class="cert-more-toggle" onclick="return handleMoreToggleClick(event, '{_esc(cert_id)}')" id="more_toggle_link_{_esc(cert_id)}">
-                <span class="ios-list-item cert-more-toggle-row">
-                  <span class="ios-list-item-text">
-                    <span class="ios-list-item-title more-toggle-title">更多详细信息</span>
-                  </span>
-                  <span class="ios-list-arrow more-toggle-arrow" id="more_arrow_{_esc(cert_id)}"></span>
-                </span>
-              </a>
-              <div class="cert-more-details-content" id="more_content_{_esc(cert_id)}" style="display: none;">
-                <div class="cert-metadata-row">
-                  <span class="meta-label">版本</span>
-                  <span class="meta-value">{_esc(cert.version)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">序列号</span>
-                  <span class="meta-value">{_esc(cert.serial_hex)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">签名算法</span>
-                  <span class="meta-value">{_esc(cert.signature_algorithm)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">颁发者</span>
-                  <span class="meta-value">{_esc(cert.full_issuer)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">有效期</span>
-                  <span class="meta-value">{_esc(cert.not_before)} - {_esc(cert.not_after)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">使用者</span>
-                  <span class="meta-value">{_esc(cert.full_subject)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">公钥</span>
-                  <span class="meta-value">{_esc(pubkey_str)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">密钥用途</span>
-                  <span class="meta-value">{_esc(cert.key_usage)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">基本约束</span>
-                  <span class="meta-value">{_esc(cert.basic_constraints)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">SHA-1指纹</span>
-                  <span class="meta-value">{_esc(sha1_colons)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">SHA-256指纹</span>
-                  <span class="meta-value">{_esc(sha256_colons)}</span>
-                </div>
-                <div class="cert-metadata-row">
-                  <span class="meta-label">MD5指纹</span>
-                  <span class="meta-value">{_esc(md5_colons)}</span>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>"""
             )
 
@@ -306,3 +228,30 @@ class PageRenderer:
             f"window.CACERT_CONFIG = {js_config};\nwindow.CACERT_INDEX = {js_payload};\n",
             encoding="utf-8",
         )
+
+        # Render static HTML 4.01 catalog for no-JS / text browsers (w3m, lynx).
+        catalog_rows = []
+        for rec in index_records:
+            crt_name = _esc(rec["fileName"])
+            catalog_rows.append(
+                f'<tr><td><a href="{crt_name}">{_esc(rec["name"])}</a></td>'
+                f'<td>{_esc(rec["issuer"])}</td>'
+                f'<td>{_esc(rec["sourcesLabel"])}</td>'
+                f'<td>{_esc(rec["validUntil"])}</td>'
+                f'<td><code>{_esc(_format_fingerprint(str(rec["sha256"])))}</code></td></tr>'
+            )
+        catalog_html = (
+            '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" '
+            '"http://www.w3.org/TR/html4/loose.dtd">\n'
+            '<html>\n<head>\n'
+            '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\n'
+            '<title>CACert-Sync 静态证书目录</title>\n'
+            '</head>\n<body>\n'
+            f'<h1>CACert-Sync 可信根证书静态目录（共 {len(index_records)} 个，更新于 {_esc(current_date)}）</h1>\n'
+            '<p><a href="../index.html">返回主页</a></p>\n'
+            '<table border="1" cellpadding="4" cellspacing="0">\n'
+            '<tr><th>证书名称</th><th>颁发者</th><th>权威来源</th><th>有效期至</th><th>SHA-256 指纹</th></tr>\n'
+            + "\n".join(catalog_rows)
+            + "\n</table>\n</body>\n</html>\n"
+        )
+        (output_json_path.parent / "catalog.html").write_text(catalog_html, encoding="utf-8")

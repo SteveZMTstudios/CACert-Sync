@@ -236,6 +236,7 @@ def audit_staging(
         staging_certs_dir / "all" / "authrootstl.cab",
         staging_certs_dir / "index.json",
         staging_certs_dir / "index.js",
+        staging_certs_dir / "catalog.html",
     ]
     for artifact in required_artifacts:
         if not artifact.exists() or artifact.stat().st_size == 0:

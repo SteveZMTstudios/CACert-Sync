@@ -1009,9 +1009,133 @@ function animateSlideToggle(el, expand) {
     }, 180);
   }, 16);
 }
+var _certIndexById = null;
+function findIndexRecordById(certId) {
+  if (!_certIndexById) {
+    _certIndexById = {};
+    var idx = getCertIndex();
+    for (var i = 0; i < idx.length; i++) {
+      _certIndexById[idx[i].id] = idx[i];
+    }
+  }
+  return _certIndexById[certId] || null;
+}
+function formatFingerprintColons(hex) {
+  if (!hex || hex === '未知') {
+    return t('未知', 'Unknown');
+  }
+  var clean = String(hex).replace(/:/g, '').toUpperCase();
+  var out = [];
+  for (var i = 0; i < clean.length; i += 2) {
+    out.push(clean.substring(i, i + 2));
+  }
+  return out.join(':');
+}
+function createMetaRow(label, value) {
+  var row = document.createElement('div');
+  row.className = 'cert-metadata-row';
+  appendTextEl(row, 'span', 'meta-label', label);
+  row.appendChild(document.createTextNode(' '));
+  appendTextEl(row, 'span', 'meta-value', value);
+  return row;
+}
+function buildCertCardElement(certId, rec) {
+  var card = document.createElement('div');
+  card.className = 'cert-card';
+  card.id = 'card_' + certId;
+  card.style.display = 'none';
+  var row1 = document.createElement('div');
+  row1.className = 'cert-card-row1';
+  var colLeft = document.createElement('div');
+  colLeft.className = 'cert-card-col-left';
+  var img = document.createElement('img');
+  img.className = 'cert-card-img';
+  img.src = 'assets/settings@128x128.png';
+  img.width = 128;
+  img.height = 128;
+  img.alt = '';
+  colLeft.appendChild(img);
+  row1.appendChild(colLeft);
+  var colRight = document.createElement('div');
+  colRight.className = 'cert-card-col-right';
+  appendTextEl(colRight, 'h2', 'cert-card-title', rec.name || '');
+  appendTextEl(colRight, 'p', 'cert-card-subtitle', rec.issuer || '');
+  var statusDiv = document.createElement('div');
+  statusDiv.className = 'cert-card-status';
+  var iconSpan = document.createElement('span');
+  iconSpan.className = 'trusted-icon';
+  iconSpan.appendChild(document.createTextNode("\u2713"));
+  statusDiv.appendChild(iconSpan);
+  statusDiv.appendChild(document.createTextNode(' '));
+  appendTextEl(statusDiv, 'span', 'trusted-text', t('可信', 'Trusted'));
+  colRight.appendChild(statusDiv);
+  var btnLink = document.createElement('a');
+  btnLink.href = rec.file || '#';
+  btnLink.className = 'cert-card-btn-link';
+  btnLink.target = '_blank';
+  var btnSpan = document.createElement('span');
+  btnSpan.className = 'cert-card-btn';
+  btnSpan.id = 'btn_' + certId;
+  btnSpan.appendChild(document.createTextNode(isMobileOrLegacyDevice() ? t('安装', 'Install') : t('下载', 'Download')));
+  btnLink.appendChild(btnSpan);
+  colRight.appendChild(btnLink);
+  row1.appendChild(colRight);
+  card.appendChild(row1);
+  var row2 = document.createElement('div');
+  row2.className = 'cert-card-row2';
+  row2.appendChild(createMetaRow(t('包含', 'Includes'), t('根证书', 'Root Certificate')));
+  row2.appendChild(createMetaRow(t('有效期至', 'Expires on'), rec.validUntil || ''));
+  row2.appendChild(createMetaRow(t('文件名', 'Filename'), rec.fileName || ''));
+  row2.appendChild(createMetaRow(t('权威来源', 'Authoritative Sources'), rec.sourcesLabel || t('未知', 'Unknown')));
+  var moreLink = document.createElement('a');
+  moreLink.href = 'javascript:void(0)';
+  moreLink.className = 'cert-more-toggle';
+  moreLink.id = 'more_toggle_link_' + certId;
+  moreLink.onclick = function (ev) {
+    return handleMoreToggleClick(ev, certId);
+  };
+  var moreRow = document.createElement('span');
+  moreRow.className = 'ios-list-item cert-more-toggle-row';
+  var moreTextWrap = document.createElement('span');
+  moreTextWrap.className = 'ios-list-item-text';
+  appendTextEl(moreTextWrap, 'span', 'ios-list-item-title more-toggle-title', t('更多详细信息', 'More Details'));
+  moreRow.appendChild(moreTextWrap);
+  var moreArrow = document.createElement('span');
+  moreArrow.className = 'ios-list-arrow more-toggle-arrow';
+  moreArrow.id = 'more_arrow_' + certId;
+  moreRow.appendChild(moreArrow);
+  moreLink.appendChild(moreRow);
+  row2.appendChild(moreLink);
+  var moreContent = document.createElement('div');
+  moreContent.className = 'cert-more-details-content';
+  moreContent.id = 'more_content_' + certId;
+  moreContent.style.display = 'none';
+  moreContent.appendChild(createMetaRow(t('版本', 'Version'), rec.version || ''));
+  moreContent.appendChild(createMetaRow(t('序列号', 'Serial Number'), rec.serial || ''));
+  moreContent.appendChild(createMetaRow(t('签名算法', 'Signature Algorithm'), rec.sigAlg || ''));
+  moreContent.appendChild(createMetaRow(t('颁发者', 'Issuer'), rec.issuerFull || ''));
+  moreContent.appendChild(createMetaRow(t('有效期', 'Validity'), (rec.notBefore || '') + ' - ' + (rec.notAfter || '')));
+  moreContent.appendChild(createMetaRow(t('使用者', 'Subject'), rec.subjectFull || ''));
+  moreContent.appendChild(createMetaRow(t('公钥', 'Public Key'), rec.pubkey || ''));
+  moreContent.appendChild(createMetaRow(t('密钥用途', 'Key Usage'), rec.keyUsage || t('无', 'None')));
+  moreContent.appendChild(createMetaRow(t('基本约束', 'Basic Constraints'), rec.basicConstraints || t('无', 'None')));
+  moreContent.appendChild(createMetaRow(t('SHA-1指纹', 'SHA-1 Fingerprint'), formatFingerprintColons(rec.sha1)));
+  moreContent.appendChild(createMetaRow(t('SHA-256指纹', 'SHA-256 Fingerprint'), formatFingerprintColons(rec.sha256)));
+  moreContent.appendChild(createMetaRow(t('MD5指纹', 'MD5 Fingerprint'), formatFingerprintColons(rec.md5)));
+  row2.appendChild(moreContent);
+  card.appendChild(row2);
+  return card;
+}
 function toggleCard(certId, forceState) {
   var card = document.getElementById('card_' + certId);
   var container = document.getElementById('container_' + certId);
+  if (!card && forceState !== false && container) {
+    var rec = findIndexRecordById(certId);
+    if (rec) {
+      card = buildCertCardElement(certId, rec);
+      container.appendChild(card);
+    }
+  }
   if (!card) {
     return;
   }

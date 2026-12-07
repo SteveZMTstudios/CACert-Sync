@@ -432,6 +432,9 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("Quoted &quot;CA&quot; &lt;Test&gt; &amp; Co.", html_text)
         self.assertTrue(out_json.exists())
         self.assertTrue(out_js.exists())
+        catalog_html = out_json.parent / "catalog.html"
+        self.assertTrue(catalog_html.exists())
+        self.assertEqual(validate_html401_transitional(catalog_html.read_text(encoding="utf-8")), [])
         records = json.loads(out_json.read_text(encoding="utf-8"))
         self.assertEqual(records[0]["sha256"], cert.sha256)
 
