@@ -8,12 +8,14 @@
 
 ## 功能
 
-- 从权威信任锚白名单收集并交叉过滤 CA 根证书：
-  - Mozilla NSS `certdata.txt`（严格校验 `CKA_TRUST_SERVER_AUTH` 与 `CKA_NSS_SERVER_DISTRUST_AFTER`）
+- 从多权威信任源收集并交叉过滤 CA 根证书（涵盖 Web TLS、S/MIME 与代码签名等用途）：
+  - Mozilla NSS `certdata.txt`（`CKA_TRUST_SERVER_AUTH` / `CKA_TRUST_EMAIL_PROTECTION` / `CKA_TRUST_CODE_SIGNING` 与 `DISTRUST_AFTER`）
   - Chrome Root Store (`trust_anchors`)
-  - 多维吊销一票否决：Mozilla OneCRL (`issuer+serial` / SPKI)、CCADB Removed、Windows Disallowed STL（PKCS#7 签名锚定至固定 Microsoft Root CA）、`revoked-overrides.txt`
-- 自动生成聚合证书包（PEM / CRT / P12 / DER / 已验签 `authrootstl.cab`）与 `certs/index.json`
-- 提供严格 HTML 4.01 Transitional 页面，支持本地 PEM/指纹匹配与 Worker 证书链检测
+  - Microsoft Windows Trusted Root (`authrootstl.cab` PKCS#7 验签 + 官方 CDN SHA-1 逐张哈希校验)
+  - Apple Root Store (`apple-oss-distributions/security_certificates`)
+  - 多维活跃吊销一票否决：Mozilla OneCRL、CCADB `AllCertificateRecordsCSVFormatv4`（四方联合吊销/不信任状态）、CCADB Removed、Windows Disallowed STL（PKCS#7 签名锚定至固定 Microsoft Root CA）、`revoked-overrides.txt`
+- 自动生成聚合证书包（PEM / CRT / P12 / DER / Apple `.mobileconfig` 描述文件 / 已验签 `authrootstl.cab`）与 `certs/index.json`
+- 提供严格 HTML 4.01 Transitional 页面（经 PostCSS 产出 CSS3 渐进增强与 IE < 9 纯 CSS 2.1 样式），支持本地 PEM/指纹匹配、证书链根证书自动补全与 Worker 检测
 - 自动创建GitHub Releases归档
 - 通过GitHub Pages提供在线访问
 
@@ -200,7 +202,8 @@ curl "https://<你的 ESA 域名>/chain?host=example.com&mode=auto"
 
 生成的网页采用 **HTML 4.01 Transitional + CSS3 渐进增强**（通过 W3C HTML 4.01 与 W3C CSS3 校验）：
 - 现代浏览器 (Chrome, Firefox, Edge, Safari)：呈现完整拟物视觉与交互
-- 旧版浏览器 (IE5/6, Netscape)：自动忽略 CSS3 增强属性，降级为纯色可读布局与标准表单查询
+- IE11 / IE10：使用 ES5 构建与 Promise/XHR polyfill，支持内联证书链检测；需要浏览器启用 TLS 1.2，并允许跨域 XHR
+- IE9 及更旧、iOS 3 及更旧、Netscape：不保证内联 JavaScript 检测；仅保证内容可读，请使用服务端结果页或升级浏览器；服务端结果页本身需要设备支持 TLS 1.2
 - 文本浏览器 (w3m, lynx)：内容结构完整可读，支持标准表单提交查询
 
 

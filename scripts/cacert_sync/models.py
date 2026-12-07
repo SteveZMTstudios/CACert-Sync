@@ -298,3 +298,4 @@ class TrustDecision:
     trusted: bool
     reason: str
     sources: Tuple[str, ...] = ()
+    purposes: Tuple[str, ...] = ()

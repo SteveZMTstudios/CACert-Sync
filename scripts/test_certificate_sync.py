@@ -34,7 +34,13 @@ from cacert_sync.builder import CertificateSyncBuilder, sync_template_assets  # 
 from cacert_sync.models import CertificateIdentity, SourceResult  # noqa: E402
 from cacert_sync.renderer import PageRenderer, validate_html401_transitional  # noqa: E402
 from cacert_sync.revocation import RevocationStore, _verify_pkcs7_signature, parse_windows_stl_hashes, verify_and_extract_cab_stl  # noqa: E402
-from cacert_sync.sources import parse_chrome_root_store, parse_mozilla_certdata  # noqa: E402
+from cacert_sync.sources import (
+    _fetch_verified_windows_crt,
+    parse_apple_tarball,
+    parse_chrome_root_store,
+    parse_mozilla_certdata,
+    parse_mozilla_certdata_with_purposes,
+)  # noqa: E402
 from cacert_sync.trust import TrustPolicy, TrustStoreError  # noqa: E402
 
 
@@ -198,9 +204,16 @@ class SecurityRegressionTests(unittest.TestCase):
         )
         store = RevocationStore()
         store.load_ccadb_removed_csv(csv_text)
-        self.assertIn(cert.sha256, store.sha256)
+        self.assertIn(cert.sha256, store.mozilla_removed_sha256)
         self.assertIn(cert.subject_spki_sha256, store.subject_spki_sha256)
         self.assertTrue(store.is_revoked(cert)[0])
+
+    def test_subject_spki_does_not_revoke_self_signed_trust_anchor(self) -> None:
+        cert, _ = _make_root_cert("Cross Signed Collision")
+        store = RevocationStore()
+        store.subject_spki_sha256.add(cert.subject_spki_sha256)
+        revoked, reason = store.is_revoked(cert)
+        self.assertFalse(revoked, reason)
 
     def test_mozilla_certdata_trust_and_distrust_after(self) -> None:
         c_trusted, _ = _make_root_cert("Mozilla Trusted", serial=1)
@@ -478,6 +491,129 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn('"probeEndpoints": ["https://probe1.example.test", "https://probe2.example.test"]', js_text)
         self.assertIn('"origin": "https://direct1.example.test"', js_text)
         self.assertIn('"origin": "https://direct2.example.test"', js_text)
+
+    def test_mozilla_non_tls_purposes_and_distrust_after(self) -> None:
+        c_email, _ = _make_root_cert("Mozilla Email Only", serial=11)
+        c_code, _ = _make_root_cert("Mozilla CodeSign Only", serial=12)
+
+        def to_octal(data: bytes) -> str:
+            return "\n".join("".join(f"\\{b:03o}" for b in data[i : i + 16]) for i in range(0, len(data), 16))
+
+        certdata = "\n".join([
+            'CKA_CLASS CK_OBJECT_CLASS CKO_CERTIFICATE',
+            'CKA_LABEL UTF8 "EmailOnly"',
+            'CKA_VALUE MULTILINE_OCTAL',
+            to_octal(c_email.der),
+            'END',
+            'CKA_CLASS CK_OBJECT_CLASS CKO_NSS_TRUST',
+            'CKA_LABEL UTF8 "EmailOnly"',
+            'CKA_TRUST_SERVER_AUTH CK_TRUST CKT_NSS_MUST_VERIFY_TRUST',
+            'CKA_TRUST_EMAIL_PROTECTION CK_TRUST CKT_NSS_TRUSTED_DELEGATOR',
+            'CKA_TRUST_CODE_SIGNING CK_TRUST CKT_NSS_MUST_VERIFY_TRUST',
+            'CKA_CLASS CK_OBJECT_CLASS CKO_CERTIFICATE',
+            'CKA_LABEL UTF8 "CodeOnly"',
+            'CKA_VALUE MULTILINE_OCTAL',
+            to_octal(c_code.der),
+            'END',
+            'CKA_CLASS CK_OBJECT_CLASS CKO_NSS_TRUST',
+            'CKA_LABEL UTF8 "CodeOnly"',
+            'CKA_TRUST_SERVER_AUTH CK_TRUST CKT_NSS_MUST_VERIFY_TRUST',
+            'CKA_TRUST_EMAIL_PROTECTION CK_TRUST CKT_NSS_MUST_VERIFY_TRUST',
+            'CKA_TRUST_CODE_SIGNING CK_TRUST CKT_NSS_TRUSTED_DELEGATOR',
+        ])
+        trusted, distrusted, purposes = parse_mozilla_certdata_with_purposes(certdata)
+        self.assertEqual({c.sha256 for c in trusted}, {c_email.sha256, c_code.sha256})
+        self.assertEqual(purposes[c_email.sha256], {"email"})
+        self.assertEqual(purposes[c_code.sha256], {"codesign"})
+        self.assertEqual(distrusted, set())
+
+    def test_ccadb_v4_revocations_and_purposes(self) -> None:
+        c_ok, _ = _make_root_cert("CCADB Active", serial=21)
+        c_rev, _ = _make_root_cert("CCADB Revoked", serial=22)
+        c_dis, _ = _make_root_cert("CCADB All Distrusted", serial=23)
+        csv_text = "\n".join([
+            '"CA Owner","Revocation Status","Apple Status","Chrome Status","Microsoft Status","Mozilla Status","TLS Capable","Code Signing Capable","S/MIME Capable","SHA-256 Fingerprint"',
+            f'"CA1","Not Revoked","Included","Included","Included","Included","True","False","True","{c_ok.sha256.upper()}"',
+            f'"CA2","Revoked","Included","Removed","Included","Removed","True","False","False","{c_rev.sha256.upper()}"',
+            f'"CA3","Not Revoked","Distrusted","Distrusted","Removed","Removed","False","False","False","{c_dis.sha256.upper()}"',
+        ])
+        store = RevocationStore()
+        rev_cnt, purp_cnt = store.load_ccadb_all_records_v4(csv_text)
+        self.assertEqual(rev_cnt, 2)
+        self.assertGreaterEqual(purp_cnt, 1)
+        self.assertFalse(store.is_revoked(c_ok)[0])
+        self.assertTrue(store.is_revoked(c_rev)[0])
+        self.assertTrue(store.is_revoked(c_dis)[0])
+        self.assertEqual(store.ccadb_purposes_by_sha256[c_ok.sha256], {"tls", "email"})
+
+    def test_option_a_multi_source_policy_and_emudhra_block(self) -> None:
+        c_win_only, _ = _make_root_cert("Windows Retired In Moz", serial=31)
+        c_revoked, _ = _make_root_cert("eMudhra Root CA", org="eMudhra Technologies Limited", serial=32)
+        moz_certs = [_make_root_cert(f"Moz{i}", serial=100 + i)[0] for i in range(50)]
+        chr_certs = [_make_root_cert(f"Chr{i}", serial=200 + i)[0] for i in range(50)]
+
+        store = RevocationStore()
+        store.mozilla_removed_sha256.add(c_win_only.sha256)
+        store.sha256.add(c_revoked.sha256)
+
+        policy = TrustPolicy(
+            mozilla_result=SourceResult("mozilla_nss", moz_certs, True),
+            chrome_result=SourceResult("chrome_root_store", chr_certs, True),
+            revocation_store=store,
+            secondary_sources={
+                "windows": SourceResult("windows_authroot", [c_win_only, c_revoked], True),
+            },
+        )
+        # Option A: Mozilla-removed root still actively trusted in Windows is kept
+        dec_win = policy.evaluate(c_win_only)
+        self.assertTrue(dec_win.trusted, dec_win.reason)
+        self.assertIn("windows", dec_win.sources)
+        # Hard revocation / overrides block across ALL sources including Windows
+        dec_rev = policy.evaluate(c_revoked)
+        self.assertFalse(dec_rev.trusted)
+
+    def test_windows_cdn_hash_mismatch_rejected(self) -> None:
+        cert, _ = _make_root_cert("CDN Tamper Test", serial=41)
+        wrong_sha1 = "0" * 40
+        with mock.patch("cacert_sync.sources.http_get_bytes", return_value=cert.der):
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                _fetch_verified_windows_crt("http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en", wrong_sha1)
+
+    def test_apple_tarball_extracts_roots(self) -> None:
+        import io
+        import tarfile
+
+        cert, _ = _make_root_cert("Apple Root Test", serial=51)
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            ti = tarfile.TarInfo("security_certificates-main/certificates/roots/AppleRoot.cer")
+            ti.size = len(cert.der)
+            tf.addfile(ti, io.BytesIO(cert.der))
+            ti_ign = tarfile.TarInfo("security_certificates-main/certificates/removed/Old.cer")
+            ti_ign.size = len(cert.der)
+            tf.addfile(ti_ign, io.BytesIO(cert.der))
+        extracted = parse_apple_tarball(buf.getvalue())
+        self.assertEqual([c.sha256 for c in extracted], [cert.sha256])
+
+    def test_build_aggregate_bundles_generates_valid_mobileconfig(self) -> None:
+        import plistlib
+        from cacert_sync.builder import build_aggregate_bundles
+
+        c1, _ = _make_root_cert("Mobileconfig Root 1", serial=61)
+        c2, _ = _make_root_cert("Mobileconfig Root 2", serial=62)
+        certs_dir = self.root / "certs_mc"
+        certs_dir.mkdir(parents=True, exist_ok=True)
+        (certs_dir / c1.normalized_filename()).write_text(c1.pem, encoding="utf-8")
+        (certs_dir / c2.normalized_filename()).write_text(c2.pem, encoding="utf-8")
+
+        build_aggregate_bundles(certs_dir)
+        mc_path = certs_dir / "all" / "cacerts.mobileconfig"
+        self.assertTrue(mc_path.exists())
+        plist_obj = plistlib.loads(mc_path.read_bytes())
+        self.assertEqual(plist_obj["PayloadType"], "Configuration")
+        self.assertEqual(len(plist_obj["PayloadContent"]), 2)
+        self.assertEqual(plist_obj["PayloadContent"][0]["PayloadType"], "com.apple.security.root")
+        self.assertIn(c1.der, [item["PayloadContent"] for item in plist_obj["PayloadContent"]])
 
 
 def main() -> int:

@@ -5,17 +5,25 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import plistlib
 import re
 import shutil
 import subprocess
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from .models import CertificateIdentity
 from .renderer import PageRenderer, validate_html401_transitional
 from .revocation import RevocationStore, verify_and_extract_cab_stl
-from .sources import fetch_chrome_root_store, fetch_mozilla_certdata, http_get_bytes
+from .sources import (
+    fetch_apple_root_store,
+    fetch_chrome_root_store,
+    fetch_mozilla_certdata,
+    fetch_windows_authroot_certs,
+    http_get_bytes,
+)
 from .trust import TrustPolicy, TrustStoreError
 
 logger = logging.getLogger("ca-cert-sync")
@@ -45,6 +53,7 @@ def build_aggregate_bundles(
     certs_dir: Path,
     authroot_url: Optional[str] = None,
     trusted_root_certs: Optional[Sequence[CertificateIdentity]] = None,
+    authroot_cab_bytes: Optional[bytes] = None,
     verbose: bool = False,
 ) -> None:
     """Create certs/all/{cacerts.pem, cacerts.crt, cacerts.p12, cacert.der, authrootstl.cab}."""
@@ -61,15 +70,53 @@ def build_aggregate_bundles(
     cacerts_crt = all_dir / "cacerts.crt"
     cacerts_p12 = all_dir / "cacerts.p12"
     cacert_der = all_dir / "cacert.der"
+    cacerts_mobileconfig = all_dir / "cacerts.mobileconfig"
     authroot_cab = all_dir / "authrootstl.cab"
 
     pem_parts: List[str] = []
+    cert_identities: List[Tuple[Path, CertificateIdentity]] = []
     for cf in cert_files:
         content = cf.read_text(encoding="utf-8", errors="ignore").strip()
         if content:
             pem_parts.append(content)
+            try:
+                cert_identities.append((cf, CertificateIdentity.from_pem(content)))
+            except Exception:
+                pass
     cacerts_pem.write_text("\n\n".join(pem_parts) + "\n", encoding="utf-8")
     shutil.copy2(cacerts_pem, cacerts_crt)
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    payload_items = []
+    for cf, cert in cert_identities:
+        payload_items.append(
+            {
+                "PayloadCertificateFileName": cf.name,
+                "PayloadContent": cert.der,
+                "PayloadDisplayName": cert.display_name,
+                "PayloadIdentifier": f"top.stevezmt.cacert-sync.root.{cert.sha256[:16]}",
+                "PayloadType": "com.apple.security.root",
+                "PayloadUUID": str(uuid.uuid5(uuid.NAMESPACE_URL, f"cacert-sync:{cert.sha256}")),
+                "PayloadVersion": 1,
+            }
+        )
+    mobileconfig_obj = {
+        "PayloadContent": payload_items,
+        "PayloadDisplayName": "CACert-Sync Trusted Root CAs",
+        "PayloadDescription": (
+            f"Trusted Root CA certificates aggregated by CACert-Sync "
+            f"({len(payload_items)} roots, updated {now_utc.strftime('%Y-%m-%d %H:%M:%S UTC')})."
+        ),
+        "PayloadIdentifier": "top.stevezmt.cacert-sync.rootca",
+        "PayloadScope": "System",
+        "PayloadType": "Configuration",
+        "PayloadUUID": str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"cacert-sync:profile:{now_utc.strftime('%Y-%m-%d')}")
+        ),
+        "PayloadVersion": 1,
+        "TargetDeviceType": 1,
+    }
+    cacerts_mobileconfig.write_bytes(plistlib.dumps(mobileconfig_obj, fmt=plistlib.FMT_XML, sort_keys=False))
 
     try:
         _run_openssl(
@@ -120,7 +167,10 @@ def build_aggregate_bundles(
             verbose=verbose,
         )
 
-    if authroot_url:
+    if authroot_cab_bytes is not None:
+        verify_and_extract_cab_stl(authroot_cab_bytes, trusted_root_certs=trusted_root_certs)
+        authroot_cab.write_bytes(authroot_cab_bytes)
+    elif authroot_url:
         try:
             cab_bytes = http_get_bytes(authroot_url, timeout=30, max_bytes=10_000_000)
             verify_and_extract_cab_stl(cab_bytes, trusted_root_certs=trusted_root_certs)
@@ -174,6 +224,7 @@ def audit_staging(
         staging_certs_dir / "all" / "cacerts.crt",
         staging_certs_dir / "all" / "cacerts.p12",
         staging_certs_dir / "all" / "cacert.der",
+        staging_certs_dir / "all" / "cacerts.mobileconfig",
         staging_certs_dir / "all" / "authrootstl.cab",
         staging_certs_dir / "index.json",
         staging_certs_dir / "index.js",
@@ -227,6 +278,9 @@ class CertificateSyncBuilder:
         ccadb_csv_url: str,
         windows_disallowed_url: str,
         windows_authroot_url: Optional[str] = None,
+        windows_cert_cdn_base: Optional[str] = None,
+        apple_tarball_url: Optional[str] = None,
+        ccadb_all_v4_url: Optional[str] = None,
         min_published_certs: int = 100,
         probe_endpoints: Optional[Sequence[str]] = None,
         direct_api_origin: str = "https://a2z.tools",
@@ -240,6 +294,9 @@ class CertificateSyncBuilder:
         self.ccadb_csv_url = ccadb_csv_url
         self.windows_disallowed_url = windows_disallowed_url
         self.windows_authroot_url = windows_authroot_url
+        self.windows_cert_cdn_base = windows_cert_cdn_base
+        self.apple_tarball_url = apple_tarball_url
+        self.ccadb_all_v4_url = ccadb_all_v4_url
         self.min_published_certs = min_published_certs
         self.probe_endpoints = list(probe_endpoints) if probe_endpoints is not None else None
         self.direct_api_origin = direct_api_origin
@@ -264,33 +321,67 @@ class CertificateSyncBuilder:
             onecrl_url=self.onecrl_url,
             ccadb_csv_url=self.ccadb_csv_url,
             windows_disallowed_url=self.windows_disallowed_url,
+            ccadb_all_v4_url=self.ccadb_all_v4_url,
             allow_stale=allow_stale_revocations,
         )
         logger.info(f"吊销列表同步完成: {rev_stats}")
 
-        # 2. Fetch authoritative trust stores (fail-closed)
+        # 2. Fetch authoritative trust stores (Mozilla & Chrome primary fail-closed; Windows & Apple secondary)
         mozilla_res = fetch_mozilla_certdata(self.mozilla_urls, now=utc_now)
         chrome_res = fetch_chrome_root_store(
             self.chrome_textproto_url, self.chrome_certs_url, now=utc_now
         )
+
+        known_by_sha1: Dict[str, CertificateIdentity] = {}
+        for cert in mozilla_res.certs + chrome_res.certs:
+            known_by_sha1[cert.sha1] = cert
+
+        secondary_sources = {}
+        authroot_cab_bytes: Optional[bytes] = None
+        if self.windows_authroot_url and self.windows_cert_cdn_base:
+            win_res = fetch_windows_authroot_certs(
+                authroot_url=self.windows_authroot_url,
+                cert_cdn_base=self.windows_cert_cdn_base,
+                known_certs_by_sha1=known_by_sha1,
+                trusted_root_certs=mozilla_res.certs + chrome_res.certs,
+            )
+            secondary_sources["windows"] = win_res
+            if win_res.ok:
+                raw_cab = win_res.metadata.get("authroot_cab_bytes")
+                if isinstance(raw_cab, bytes):
+                    authroot_cab_bytes = raw_cab
+                for cert in win_res.certs:
+                    known_by_sha1.setdefault(cert.sha1, cert)
+            else:
+                logger.warning(f"Windows AuthRoot 同步失败（跳过增量）: {win_res.error}")
+
+        if self.apple_tarball_url:
+            apple_res = fetch_apple_root_store(self.apple_tarball_url)
+            secondary_sources["apple"] = apple_res
+            if not apple_res.ok:
+                logger.warning(f"Apple Root Store 同步失败（跳过增量）: {apple_res.error}")
+
         policy = TrustPolicy(
             mozilla_result=mozilla_res,
             chrome_result=chrome_res,
             revocation_store=rev_store,
+            secondary_sources=secondary_sources,
             now=utc_now,
         )
+        win_cnt = len(secondary_sources["windows"].certs) if "windows" in secondary_sources else 0
+        apple_cnt = len(secondary_sources["apple"].certs) if "apple" in secondary_sources else 0
         logger.info(
-            f"权威信任库加载完成: Mozilla={len(mozilla_res.certs)}, Chrome={len(chrome_res.certs)}"
+            f"权威信任库加载完成: Mozilla={len(mozilla_res.certs)}, Chrome={len(chrome_res.certs)}, Windows={win_cnt}, Apple={apple_cnt}"
         )
 
         # 3. Evaluate candidates and stage artifacts in an isolated directory
-        accepted: List[Tuple[CertificateIdentity, Tuple[str, ...]]] = []
+        accepted: List[Tuple[CertificateIdentity, Tuple[str, ...], Tuple[str, ...]]] = []
         rejected_counts: Dict[str, int] = {}
 
         for cert in policy.candidate_certs:
             decision = policy.evaluate(cert)
             if decision.trusted:
-                accepted.append((cert, decision.sources))
+                accepted.append((cert, decision.sources, decision.purposes))
             else:
                 rejected_counts[decision.reason] = rejected_counts.get(decision.reason, 0) + 1
 
@@ -307,14 +398,15 @@ class CertificateSyncBuilder:
             stage_certs.mkdir(parents=True, exist_ok=True)
             stage_html = stage_path / "index.html"
 
-            for cert, _sources in accepted:
+            for cert, _sources, _purposes in accepted:
                 out_file = stage_certs / cert.normalized_filename()
                 out_file.write_text(cert.pem, encoding="utf-8")
 
             build_aggregate_bundles(
                 stage_certs,
                 authroot_url=self.windows_authroot_url,
-                trusted_root_certs=[cert for cert, _ in accepted],
+                trusted_root_certs=[cert for cert, _, _ in accepted],
+                authroot_cab_bytes=authroot_cab_bytes,
                 verbose=verbose,
             )
 

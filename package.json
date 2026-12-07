@@ -10,7 +10,7 @@
     "postcss-cli": "^11.0.1"
   },
   "scripts": {
-    "css": "postcss templates/assets/ios6-settings.css -o templates/assets/ios6-settings.css --no-map",
+    "css": "postcss templates/assets/ios6-settings.src.css -o templates/assets/ios6-settings.css --no-map && postcss templates/assets/ios6-settings.src.css -o templates/assets/ios6-settings-css21.css --no-map --env css21",
     "js": "babel templates/assets/ios6-settings.src.js -o templates/assets/ios6-settings.js && babel templates/assets/ios6-lang.src.js -o templates/assets/ios6-lang.js",
     "build": "npm run js && npm run css"
   }

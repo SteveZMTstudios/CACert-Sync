@@ -50,6 +50,7 @@ function setLanguage(lang) {
   updateText('btnDownloadCrt', isEn ? 'Download CRT' : '下载 CRT');
   updateText('btnDownloadP12', isEn ? 'Download P12' : '下载 P12');
   updateText('btnDownloadDer', isEn ? 'Download DER' : '下载 DER');
+  updateText('btnDownloadMobileconfig', isEn ? 'Download Mobileconfig' : '下载 Mobileconfig');
   updateText('btnDownloadWin', isEn ? 'Download authrootstl.cab' : '下载 authrootstl.cab');
   updateText('btnDownloadMoz', isEn ? 'Download Mozilla CA Certificate (PEM)' : '下载 Mozilla CA 证书（PEM）');
 
@@ -59,8 +60,8 @@ function setLanguage(lang) {
   var heroDesc1 = document.getElementById('heroDesc1');
   if (heroDesc1) {
     heroDesc1.textContent = isEn
-      ? 'This repository aggregates authoritative trusted Root CA certificates from Mozilla NSS and Chrome Root Store, cross-filtered with OneCRL, CCADB, and Windows disallow lists.'
-      : '此处收集来自 Mozilla NSS 与 Chrome Root Store 的权威可信根证书，并经过 OneCRL、CCADB 与 Windows 吊销清单交叉过滤，可用于旧式浏览器和系统证书库更新。';
+      ? 'This repository aggregates authoritative trusted Root CA certificates from Mozilla NSS, Chrome Root Store, Microsoft Windows, and Apple, cross-filtered with OneCRL, CCADB, and Windows disallow lists.'
+      : '此处收集来自 Mozilla NSS（全用途）、Chrome Root Store、Microsoft Windows 与 Apple 的权威可信根证书，并经过 OneCRL、CCADB 与 Windows 吊销清单交叉过滤，可用于旧式浏览器和系统证书库更新。';
   }
 
   var heroDesc2 = document.getElementById('heroDesc2');

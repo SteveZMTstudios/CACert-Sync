@@ -293,13 +293,15 @@ export function normalizeTrusticoChain(host, json, observedAt, sourceLabel = 'to
     const info = item.info || item;
     const subj = formatDnObject(info.subject);
     const iss = formatDnObject(info.issuer);
-    const selfSigned = Boolean(item.isTrustAnchor || item.type === 'root' || (subj && subj === iss));
+    const trustAnchor = Boolean(item.isTrustAnchor || item.type === 'root');
+    const selfSigned = Boolean(subj && subj === iss);
+    const fingerprints = info.fingerprints || {};
     return {
-      role: idx === 0 ? 'leaf' : selfSigned ? 'root' : 'intermediate',
+      role: idx === 0 ? 'leaf' : (trustAnchor || selfSigned) ? 'root' : 'intermediate',
       subject: subj,
       issuer: iss,
-      sha1: cleanFingerprint(info.thumbprint || info.sha1),
-      sha256: cleanFingerprint(info.fingerprint256 || info.sha256),
+      sha1: cleanFingerprint(fingerprints.sha1 || info.thumbprint || info.sha1),
+      sha256: cleanFingerprint(fingerprints.sha256 || info.fingerprint256 || info.sha256),
       spkiSha256: '',
       notBefore: info.notBefore || '',
       notAfter: info.notAfter || '',

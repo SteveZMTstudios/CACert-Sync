@@ -277,6 +277,8 @@ class RevocationStore:
         self.spki_sha256: Set[str] = set()
         self.subject_spki_sha256: Set[str] = set()
         self.onecrl_issuer_serial: Set[Tuple[str, str]] = set()
+        self.mozilla_removed_sha256: Set[str] = set()
+        self.ccadb_purposes_by_sha256: Dict[str, Set[str]] = {}
 
     @property
     def total_entries(self) -> int:
@@ -287,6 +289,7 @@ class RevocationStore:
             + len(self.spki_sha256)
             + len(self.subject_spki_sha256)
             + len(self.onecrl_issuer_serial)
+            + len(self.mozilla_removed_sha256)
         )
 
     def load_file(self, path: Path) -> int:
@@ -329,6 +332,11 @@ class RevocationStore:
             if len(h) == 64:
                 self.subject_spki_sha256.add(h)
                 return True
+        elif lower.startswith("mozilla_removed:"):
+            h = _normalize_hex(line[16:])
+            if len(h) == 64:
+                self.mozilla_removed_sha256.add(h)
+                return True
         elif lower.startswith("onecrl:"):
             parts = line.split(":", 2)
             if len(parts) == 3 and parts[1] and parts[2]:
@@ -360,13 +368,53 @@ class RevocationStore:
         for row in reader:
             cert_sha256 = _normalize_hex(row.get("SHA-256 Fingerprint") or "")
             if len(cert_sha256) == 64:
-                self.sha256.add(cert_sha256)
+                self.mozilla_removed_sha256.add(cert_sha256)
                 added += 1
             subj_spki = _normalize_hex(row.get("Subject + SPKI SHA256") or "")
             if len(subj_spki) == 64:
                 self.subject_spki_sha256.add(subj_spki)
                 added += 1
         return added
+
+    def load_ccadb_all_records_v4(self, csv_text: str) -> Tuple[int, int]:
+        """Parse CCADB AllCertificateRecordsCSVFormatv4 for revocations & capability tags."""
+        reader = csv.DictReader(io.StringIO(csv_text))
+        if not reader.fieldnames:
+            raise ValueError("CCADB AllRecords v4 CSV has no header")
+        if "SHA-256 Fingerprint" not in reader.fieldnames:
+            raise ValueError("CCADB AllRecords v4 CSV missing 'SHA-256 Fingerprint' column")
+
+        revoked_added = 0
+        purposes_added = 0
+        status_cols = ("Apple Status", "Chrome Status", "Microsoft Status", "Mozilla Status")
+
+        for row in reader:
+            cert_sha256 = _normalize_hex(row.get("SHA-256 Fingerprint") or "")
+            if len(cert_sha256) != 64:
+                continue
+
+            rev_status = (row.get("Revocation Status") or "").strip().lower()
+            statuses = [(row.get(col) or "").strip().lower() for col in status_cols]
+            any_distrusted = any(s == "distrusted" for s in statuses)
+            any_included = any(s == "included" for s in statuses)
+
+            if rev_status in ("revoked", "parent cert revoked") or (any_distrusted and not any_included):
+                if cert_sha256 not in self.sha256:
+                    self.sha256.add(cert_sha256)
+                    revoked_added += 1
+
+            purposes: Set[str] = set()
+            if (row.get("TLS Capable") or "").strip().lower() in ("true", "yes", "1"):
+                purposes.add("tls")
+            if (row.get("Code Signing Capable") or "").strip().lower() in ("true", "yes", "1"):
+                purposes.add("codesign")
+            if (row.get("S/MIME Capable") or "").strip().lower() in ("true", "yes", "1"):
+                purposes.add("email")
+            if purposes:
+                self.ccadb_purposes_by_sha256.setdefault(cert_sha256, set()).update(purposes)
+                purposes_added += 1
+
+        return revoked_added, purposes_added
 
     def load_onecrl_json(self, json_text: str) -> int:
         """Parse Mozilla OneCRL Remote Settings JSON (enabled=true only)."""
@@ -406,6 +454,7 @@ class RevocationStore:
         onecrl_url: str,
         ccadb_csv_url: str,
         windows_disallowed_url: str,
+        ccadb_all_v4_url: Optional[str] = None,
         allow_stale: bool = False,
     ) -> Dict[str, object]:
         """Unconditionally refresh revocations, merge overrides, and write atomically."""
@@ -421,6 +470,8 @@ class RevocationStore:
             "overrides_count": overrides_count,
             "onecrl_added": 0,
             "ccadb_added": 0,
+            "ccadb_v4_revoked_added": 0,
+            "ccadb_v4_purposes": 0,
             "windows_disallowed_added": 0,
             "degraded": False,
             "errors": [],
@@ -455,6 +506,16 @@ class RevocationStore:
         except Exception as exc:
             logger.warning(f"CCADB Removed CSV 同步失败（保留已有条目）: {exc}")
             stats["errors"].append(f"ccadb: {exc}")
+
+        if ccadb_all_v4_url:
+            try:
+                v4_raw = http_get_bytes(ccadb_all_v4_url, timeout=60, max_bytes=40_000_000)
+                v4_rev, v4_purp = self.load_ccadb_all_records_v4(v4_raw.decode("utf-8", errors="replace"))
+                stats["ccadb_v4_revoked_added"] = v4_rev
+                stats["ccadb_v4_purposes"] = v4_purp
+            except Exception as exc:
+                logger.warning(f"CCADB AllRecords v4 同步失败（保留已有条目）: {exc}")
+                stats["errors"].append(f"ccadb_v4: {exc}")
 
         try:
             cab_raw = http_get_bytes(windows_disallowed_url, timeout=30, max_bytes=10_000_000)
@@ -506,6 +567,7 @@ class RevocationStore:
         lines.extend(f"md5:{h}" for h in sorted(self.md5))
         lines.extend(f"spki_sha256:{h}" for h in sorted(self.spki_sha256))
         lines.extend(f"subject_spki_sha256:{h}" for h in sorted(self.subject_spki_sha256))
+        lines.extend(f"mozilla_removed:{h}" for h in sorted(self.mozilla_removed_sha256))
         lines.extend(
             f"onecrl:{issuer_b64}:{serial_hex}"
             for issuer_b64, serial_hex in sorted(self.onecrl_issuer_serial)
@@ -525,7 +587,11 @@ class RevocationStore:
                 tmp_path.unlink(missing_ok=True)
             raise
 
-    def is_revoked(self, cert: CertificateIdentity) -> Tuple[bool, str]:
+    def is_revoked(
+        self,
+        cert: CertificateIdentity,
+        sources: Sequence[str] = (),
+    ) -> Tuple[bool, str]:
         """Check certificate against all revocation dimensions."""
         if cert.sha256 in self.sha256:
             return True, f"revoked:sha256:{cert.sha256}"
@@ -535,8 +601,16 @@ class RevocationStore:
             return True, f"revoked:md5:{cert.md5}"
         if cert.spki_sha256 in self.spki_sha256:
             return True, f"revoked:spki_sha256:{cert.spki_sha256}"
-        if cert.subject_spki_sha256 in self.subject_spki_sha256:
+        # Subject + SPKI is not unique across cross-signed variants. Applying it
+        # to a self-signed trust anchor would revoke the trusted root when CCADB
+        # removed only a different (cross-signed) certificate with the same key.
+        if cert.subject_spki_sha256 in self.subject_spki_sha256 and not cert.is_self_signed:
             return True, f"revoked:subject_spki_sha256:{cert.subject_spki_sha256}"
         if (cert.issuer_der_b64, cert.serial_hex) in self.onecrl_issuer_serial:
             return True, f"revoked:onecrl:{cert.serial_hex}"
+        # Option A: Mozilla-only policy removals block certs that lack active backing
+        # from Chrome / Windows / Apple, while preserving widely trusted roots.
+        if cert.sha256 in self.mozilla_removed_sha256:
+            if not any(s in ("chrome", "windows", "apple") for s in sources):
+                return True, f"revoked:mozilla_removed:{cert.sha256}"
         return False, "not_revoked"

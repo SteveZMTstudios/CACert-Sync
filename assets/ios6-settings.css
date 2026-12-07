@@ -86,6 +86,7 @@ a {
 }
 
 .ios-nav-btn-right:active {
+  background: #4b5e77;
   background: -webkit-linear-gradient(top, #4b5e77 0%, #3a4d65 50%, #2e4057 50%, #203147 100%);
   background: -moz-linear-gradient(top, #4b5e77 0%, #3a4d65 50%, #2e4057 50%, #203147 100%);
   background: -webkit-gradient(linear, left top, left bottom, from(#4b5e77), color-stop(50%, #3a4d65), color-stop(50%, #2e4057), to(#203147));
@@ -266,6 +267,7 @@ a {
 .download-button:hover,
 .cert-card-btn:hover {
   /* 在原有渐变之上叠加一层半透明白色，使整体变亮 */
+  background: #ffffff;
   background: -webkit-linear-gradient(top, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.2)),
     -webkit-linear-gradient(top, #8ca2be 0%, #6d88ab 48%, #577397 52%, #496386 100%);
   background: -moz-linear-gradient(top, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.2)),
@@ -294,11 +296,7 @@ a {
   -moz-box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4);
 
   padding: 6px 8px 4px 10px;
-  /* 上+1，左+1，下-1，右-1（具体视原padding而定） */
-  -webkit-box-sizing: border-box;
-     -moz-box-sizing: border-box;
-          box-sizing: border-box;
-  /* 确保 padding 不会撑大元素 */
+  /* 上+1，左+1，下-1，右-1，总宽高不变 */
 
 }
 
@@ -355,6 +353,7 @@ a {
 }
 
 .ios-btn-blue:hover {
+  background: #ffffff;
   background: -webkit-linear-gradient(top, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.2)),
     -webkit-linear-gradient(top, #5b89ce 0%, #3a68ad 48%, #215197 52%, #184381 100%);
   background: -moz-linear-gradient(top, rgba(255, 255, 255, 0.2), rgba(255, 255, 255, 0.2)),
@@ -378,9 +377,6 @@ a {
   -webkit-box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
   -moz-box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.5);
   padding: 6px 8px 4px 10px;
-  -webkit-box-sizing: border-box;
-     -moz-box-sizing: border-box;
-          box-sizing: border-box;
 }
 
 .ios-btn,
@@ -764,6 +760,7 @@ body.pinstripe {
   font-weight: 1000;
   /* border: 1px solid #3e8e41; */
   /* background-color: #3e8e41; */
+  background: #53de56;
   background: -webkit-gradient(linear, left top, left bottom, from(#53de56), to(#007c00));
   background: -webkit-linear-gradient(top, #53de56, #007c00);
   background: -moz-linear-gradient(top, #53de56, #007c00);
@@ -776,6 +773,7 @@ body.pinstripe {
 }
 
 .trusted-text {
+  background: #3a8b3a;
   background: -webkit-gradient(linear, left top, left bottom, from(#3a8b3a), to(#64af64));
   background: -webkit-linear-gradient(top, #3a8b3a, #64af64);
   background: -moz-linear-gradient(top, #3a8b3a, #64af64);
@@ -796,10 +794,6 @@ body.pinstripe {
 
 .cert-card-btn:active {
   padding: 3px 4px 1px 6px !important;
-  -webkit-box-sizing: border-box;
-     -moz-box-sizing: border-box;
-          box-sizing: border-box;
-  /* 文字变灰，可按需调整 */
 }
 
 /* Row 2: Metadata list */
@@ -1002,6 +996,34 @@ body.pinstripe {
 .chain-form {
   margin: 0;
   padding: 0;
+}
+
+.chain-loading {
+  padding: 4px 0;
+  color: #4d5a6d;
+  font-size: 13px;
+}
+
+.chain-loading-gif {
+  vertical-align: middle;
+  margin-right: 6px;
+}
+
+.ios-list-item-container.expanded .ios-list-arrow,
+.cert-more-toggle.expanded .more-toggle-arrow {
+  -webkit-transform: rotate(90deg);
+     -moz-transform: rotate(90deg);
+      -ms-transform: rotate(90deg);
+          transform: rotate(90deg);
+}
+
+.ios-list-arrow {
+  -webkit-transition: -webkit-transform 0.2s ease;
+     -moz-transition: -moz-transform 0.2s ease;
+          transition: -webkit-transform 0.2s ease;
+          -moz-transition: transform 0.2s ease, -moz-transform 0.2s ease;
+          transition: transform 0.2s ease;
+          transition: transform 0.2s ease, -webkit-transform 0.2s ease, -moz-transform 0.2s ease;
 }
 
 .chain-meta-bar {

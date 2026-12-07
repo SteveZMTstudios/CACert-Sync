@@ -1,9 +1,11 @@
 # 证书收集系统的主要配置和设置
 
-# 权威信任锚白名单源（Mozilla NSS ∪ Chrome Root Store）
+# 权威信任锚白名单源（Mozilla NSS 全用途 ∪ Chrome Root Store ∪ Windows AuthRoot ∪ Apple Root Store）
 TRUST_ANCHOR_SOURCES = [
     "mozilla_nss",
     "chrome_root_store",
+    "windows_authroot",
+    "apple_root_store",
 ]
 
 MOZILLA_CERTDATA_URLS = [
@@ -41,10 +43,20 @@ WINDOWS_DISALLOWED_STL_URL = (
 WINDOWS_AUTHROOT_STL_URL = (
     "http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/authrootstl.cab"
 )
+WINDOWS_CERT_CDN_BASE = (
+    "http://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en"
+)
+APPLE_SECURITY_CERTS_TARBALL_URL = (
+    "https://codeload.github.com/apple-oss-distributions/security_certificates/tar.gz/refs/heads/main"
+)
+CCADB_ALL_RECORDS_V4_URL = (
+    "https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatv4"
+)
 
 BLACKLIST_SOURCES = [
     ONECRL_RECORDS_URL,
     CCADB_REMOVED_CSV_URL,
+    CCADB_ALL_RECORDS_V4_URL,
     WINDOWS_DISALLOWED_STL_URL,
 ]
 

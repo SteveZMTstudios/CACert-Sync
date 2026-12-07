@@ -140,8 +140,10 @@ function findMatchingIndexRecords(certInfo) {
     }
   }
 
-  // Secondary match by exact root CN/O when hashes are unavailable (e.g. CT-only)
-  if (matches.length === 0 && certInfo.selfSigned && certInfo.subject) {
+  // Secondary match by exact root CN/O when hashes are unavailable (e.g. CT-only).
+  // A cross-signed root has a different SHA-256 than the self-signed trust
+  // anchor but the same subject/key, so terminal chain elements may match by name.
+  if (matches.length === 0 && certInfo.subject && (certInfo.selfSigned || certInfo.terminal || certInfo.role === 'root')) {
     var subjCN = parseDNField(certInfo.subject, 'CN').toLowerCase();
     var subjO = parseDNField(certInfo.subject, 'O').toLowerCase();
     for (i = 0; i < index.length; i++) {
@@ -155,6 +157,50 @@ function findMatchingIndexRecords(certInfo) {
       }
     }
   }
+  return matches;
+}
+function dnMatches(dnA, dnB) {
+  if (!dnA || !dnB) {
+    return false;
+  }
+  var a = String(dnA).replace(/\s+/g, ' ').toLowerCase();
+  var b = String(dnB).replace(/\s+/g, ' ').toLowerCase();
+  if (a === b) {
+    return true;
+  }
+  var cnA = parseDNField(dnA, 'CN').toLowerCase();
+  var cnB = parseDNField(dnB, 'CN').toLowerCase();
+  if (cnA && cnB) {
+    return cnA === cnB;
+  }
+  var oA = parseDNField(dnA, 'O').toLowerCase();
+  var oB = parseDNField(dnB, 'O').toLowerCase();
+  return Boolean(oA && oB && oA === oB);
+}
+function findMatchingRootByIssuer(issuerDn) {
+  if (!issuerDn) {
+    return [];
+  }
+  var index = getCertIndex();
+  var issCN = parseDNField(issuerDn, 'CN').toLowerCase();
+  var issO = parseDNField(issuerDn, 'O').toLowerCase();
+  var matches = [];
+  var seen = {};
+  for (var i = 0; i < index.length; i++) {
+    var rec = index[i];
+    var nameL = (rec.name || '').toLowerCase();
+    if (issCN && nameL === issCN || issO && nameL === issO) {
+      if (!seen[rec.id]) {
+        seen[rec.id] = true;
+        matches.push(rec);
+      }
+    }
+  }
+  matches.sort(function (a, b) {
+    var aTls = a.purposes && a.purposes.indexOf('tls') !== -1 ? 0 : 1;
+    var bTls = b.purposes && b.purposes.indexOf('tls') !== -1 ? 0 : 1;
+    return aTls - bTls;
+  });
   return matches;
 }
 function filterListByMatchedIds(matchedIds) {
@@ -302,12 +348,29 @@ function renderChainResult(contract) {
   LAST_CHAIN_RESULT = contract;
   resultEl.style.display = '';
   clearElement(resultEl);
+
+  // Shallow-copy mutable arrays/objects so language toggles remain idempotent.
+  var view = {
+    host: contract.host,
+    method: contract.method,
+    source: contract.source,
+    observedAt: contract.observedAt,
+    confidence: contract.confidence,
+    chain: contract.chain ? contract.chain.slice() : [],
+    roots: contract.roots ? contract.roots.slice() : [],
+    verification: contract.verification ? {
+      chainComplete: contract.verification.chainComplete,
+      timeOk: contract.verification.timeOk,
+      errors: contract.verification.errors ? contract.verification.errors.slice() : []
+    } : {},
+    warnings: contract.warnings ? contract.warnings.slice() : []
+  };
   var metaBar = document.createElement('div');
   metaBar.className = 'chain-meta-bar';
-  metaBar.appendChild(document.createTextNode(t('域名：', 'Host: ') + (contract.host || '') + ' | ' + t('方法：', 'Method: ') + (contract.method || '') + ' | ' + t('来源：', 'Source: ') + (contract.source || '') + ' | ' + t('置信度：', 'Confidence: ') + (contract.confidence || '') + ' | ' + t('时间：', 'Observed: ') + (contract.observedAt || '')));
+  metaBar.appendChild(document.createTextNode(t('域名：', 'Host: ') + (view.host || '') + ' | ' + t('方法：', 'Method: ') + (view.method || '') + ' | ' + t('来源：', 'Source: ') + (view.source || '') + ' | ' + t('置信度：', 'Confidence: ') + (view.confidence || '') + ' | ' + t('时间：', 'Observed: ') + (view.observedAt || '')));
   resultEl.appendChild(metaBar);
-  var hasChain = contract.chain && contract.chain.length > 0;
-  var hasRoots = contract.roots && contract.roots.length > 0;
+  var hasChain = view.chain.length > 0;
+  var hasRoots = view.roots.length > 0;
   var matchedRecords = [];
   var matchedIds = [];
   var seenIds = {};
@@ -324,18 +387,77 @@ function renderChainResult(contract) {
   }
 
   // Requirement: if full chain is obtained, display the chain; if only root(s) obtained, display only root(s).
-  // Always collect local store matches from contract.roots as well.
+  // Always collect local store matches from view.roots as well.
   if (hasRoots) {
-    for (i = 0; i < contract.roots.length; i++) {
-      collectMatches(contract.roots[i]);
+    for (i = 0; i < view.roots.length; i++) {
+      collectMatches(view.roots[i]);
+    }
+  }
+
+  // Complete the local chain when the terminal certificate is not self-signed:
+  // 1) Cross-signed root (same subject as a local self-signed root)
+  // 2) Standard intermediate CA (issuer matches a local self-signed root)
+  if (hasChain) {
+    var terminalCert = view.chain[view.chain.length - 1];
+    if (terminalCert && !terminalCert.selfSigned) {
+      var terminalRoots = findMatchingIndexRecords({
+        subject: terminalCert.subject,
+        issuer: terminalCert.issuer,
+        sha1: terminalCert.sha1,
+        sha256: terminalCert.sha256,
+        spkiSha256: terminalCert.spkiSha256,
+        selfSigned: false,
+        terminal: true,
+        role: terminalCert.role
+      });
+      if (terminalRoots.length === 0 && terminalCert.issuer) {
+        terminalRoots = findMatchingRootByIssuer(terminalCert.issuer);
+      }
+      if (terminalRoots.length > 0) {
+        var localRoot = terminalRoots[0];
+        var completedRoot = {
+          role: 'root',
+          subject: localRoot.name,
+          issuer: localRoot.name,
+          sha1: localRoot.sha1,
+          sha256: localRoot.sha256,
+          spkiSha256: localRoot.spkiSha256,
+          selfSigned: true,
+          localRoot: true,
+          file: localRoot.file
+        };
+        view.chain.push(completedRoot);
+        view.roots.push(completedRoot);
+        view.verification.chainComplete = true;
+        if (view.warnings.indexOf('chain_completed_with_local_root') === -1) {
+          view.warnings.push('chain_completed_with_local_root');
+        }
+      }
+    }
+
+    // Verify chain continuity from leaf upward so users know if the server omitted an intermediate CA.
+    var chainBroken = false;
+    for (i = 0; i < view.chain.length - 1; i++) {
+      var cur = view.chain[i];
+      var nextCert = view.chain[i + 1];
+      if (cur && cur.issuer && nextCert && nextCert.subject && !dnMatches(cur.issuer, nextCert.subject)) {
+        chainBroken = true;
+        break;
+      }
+    }
+    if (view.chain.length === 1 && view.chain[0] && !view.chain[0].selfSigned) {
+      chainBroken = true;
+    }
+    if (chainBroken && view.warnings.indexOf('incomplete_server_chain') === -1) {
+      view.warnings.push('incomplete_server_chain');
     }
   }
   if (hasChain) {
     appendTextEl(resultEl, 'strong', '', t('证书链：', 'Certificate Chain:'));
     var ulChain = document.createElement('ul');
     ulChain.className = 'chain-result-list';
-    for (i = 0; i < contract.chain.length; i++) {
-      var item = contract.chain[i];
+    for (i = 0; i < view.chain.length; i++) {
+      var item = view.chain[i];
       if (item.selfSigned || item.role === 'root') {
         collectMatches(item);
       }
@@ -344,6 +466,9 @@ function renderChainResult(contract) {
       var badgeCls = item.role === 'root' || item.selfSigned ? 'chain-badge chain-badge-root' : 'chain-badge';
       appendTextEl(li, 'span', badgeCls, String(item.role || 'cert').toUpperCase());
       li.appendChild(document.createTextNode(item.subject || '(unknown)'));
+      if (item.localRoot) {
+        li.appendChild(document.createTextNode(t('（本地补全根证书）', ' (root completed locally)')));
+      }
       if (item.issuer) {
         li.appendChild(document.createElement('br'));
         li.appendChild(document.createTextNode(t('颁发者：', 'Issuer: ') + item.issuer));
@@ -359,8 +484,8 @@ function renderChainResult(contract) {
     appendTextEl(resultEl, 'strong', '', t('根证书：', 'Root Certificate(s):'));
     var ulRoots = document.createElement('ul');
     ulRoots.className = 'chain-result-list';
-    for (i = 0; i < contract.roots.length; i++) {
-      var root = contract.roots[i];
+    for (i = 0; i < view.roots.length; i++) {
+      var root = view.roots[i];
       collectMatches(root);
       var liR = document.createElement('li');
       liR.className = 'chain-result-item';
@@ -394,10 +519,21 @@ function renderChainResult(contract) {
   } else if (hasChain || hasRoots) {
     appendTextEl(resultEl, 'div', '', t('未在本库中匹配到根证书（若当前为 CT 历史记录，可能仅返回了叶证书与中间颁发者）。', 'No matching root certificate found in this store (CT history may only include leaf and intermediate issuer).'));
   }
-  if (contract.warnings && contract.warnings.length > 0) {
+  if (view.warnings.length > 0) {
     var warnDiv = document.createElement('div');
     appendTextEl(warnDiv, 'span', 'chain-badge chain-badge-warn', t('提示', 'Note'));
-    warnDiv.appendChild(document.createTextNode(contract.warnings.join('; ')));
+    var warningTexts = [];
+    for (i = 0; i < view.warnings.length; i++) {
+      var w = view.warnings[i];
+      if (w === 'incomplete_server_chain') {
+        warningTexts.push(t('目标服务器未下发完整中间证书；不支持自动 AIA 下载的旧系统即使安装根证书仍可能无法建立 HTTPS 连接。', 'Server omitted intermediate CA certificate(s); legacy clients without AIA chasing may still fail HTTPS even after installing the root.'));
+      } else if (w === 'chain_completed_with_local_root') {
+        warningTexts.push(t('已从本库自动补全对应的可信根证书，安装下方匹配的根证书即可信任该链。', 'Matched trusted root was completed locally; installing the matched root below completes trust for this chain.'));
+      } else {
+        warningTexts.push(w);
+      }
+    }
+    warnDiv.appendChild(document.createTextNode(warningTexts.join(' | ')));
     resultEl.appendChild(warnDiv);
   }
   try {
@@ -584,13 +720,15 @@ function normalizeTrusticoBrowserResponse(host, json) {
     var info = item.info || item;
     var subj = formatDnObj(info.subject);
     var iss = formatDnObj(info.issuer);
-    var selfSigned = Boolean(item.isTrustAnchor || item.type === 'root' || subj && subj === iss);
+    var trustAnchor = Boolean(item.isTrustAnchor || item.type === 'root');
+    var selfSigned = Boolean(subj && subj === iss);
+    var fingerprints = info.fingerprints || {};
     var entry = {
-      role: i === 0 ? 'leaf' : selfSigned ? 'root' : 'intermediate',
+      role: i === 0 ? 'leaf' : trustAnchor || selfSigned ? 'root' : 'intermediate',
       subject: subj,
       issuer: iss,
-      sha1: normalizeHex(info.thumbprint || info.sha1),
-      sha256: normalizeHex(info.fingerprint256 || info.sha256),
+      sha1: normalizeHex(fingerprints.sha1 || info.thumbprint || info.sha1),
+      sha256: normalizeHex(fingerprints.sha256 || info.fingerprint256 || info.sha256),
       spkiSha256: '',
       notBefore: info.notBefore || '',
       notAfter: info.notAfter || '',
@@ -768,7 +906,19 @@ function handleChainFormSubmit(event) {
   if (resultEl) {
     resultEl.style.display = '';
     clearElement(resultEl);
-    appendTextEl(resultEl, 'div', '', t('正在查询证书链...', 'Querying certificate chain...'));
+    var loadingBox = document.createElement('div');
+    loadingBox.className = 'chain-loading';
+    var loadingImg = document.createElement('img');
+    loadingImg.src = 'assets/loading.svg';
+    loadingImg.alt = '';
+    loadingImg.width = 16;
+    loadingImg.height = 16;
+    loadingImg.className = 'chain-loading-gif';
+    loadingBox.appendChild(loadingImg);
+    var loadingText = document.createElement('span');
+    loadingText.appendChild(document.createTextNode(t('正在查询证书链...', 'Querying certificate chain...')));
+    loadingBox.appendChild(loadingText);
+    resultEl.appendChild(loadingBox);
     try {
       updateRoundedCorners();
     } catch (err) {}
@@ -831,6 +981,56 @@ function resetTable() {
     updateRoundedCorners();
   } catch (err) {}
 }
+function animateSlideToggle(el, expand) {
+  if (!el) {
+    return;
+  }
+  if (el._slideTimer) {
+    clearTimeout(el._slideTimer);
+    el._slideTimer = null;
+  }
+  var supportsTransition = 'transition' in el.style || 'WebkitTransition' in el.style;
+  if (!supportsTransition) {
+    el.style.display = expand ? '' : 'none';
+    return;
+  }
+  if (expand) {
+    el.style.display = '';
+    el.style.overflow = 'hidden';
+    el.style.maxHeight = '0px';
+    el.style.opacity = '0';
+    el.style.transition = 'max-height 0.22s ease-out, opacity 0.18s ease-out';
+    // Force reflow before expanding to target height
+    void el.offsetHeight;
+    var targetHeight = el.scrollHeight || 600;
+    el.style.maxHeight = targetHeight + 'px';
+    el.style.opacity = '1';
+    el._slideTimer = setTimeout(function () {
+      el.style.maxHeight = '';
+      el.style.overflow = '';
+      el.style.transition = '';
+      el.style.opacity = '';
+      el._slideTimer = null;
+    }, 240);
+  } else {
+    var currentHeight = el.scrollHeight || 0;
+    el.style.overflow = 'hidden';
+    el.style.maxHeight = currentHeight + 'px';
+    el.style.opacity = '1';
+    el.style.transition = 'max-height 0.2s ease-in, opacity 0.16s ease-in';
+    void el.offsetHeight;
+    el.style.maxHeight = '0px';
+    el.style.opacity = '0';
+    el._slideTimer = setTimeout(function () {
+      el.style.display = 'none';
+      el.style.maxHeight = '';
+      el.style.overflow = '';
+      el.style.transition = '';
+      el.style.opacity = '';
+      el._slideTimer = null;
+    }, 220);
+  }
+}
 function toggleCard(certId, forceState) {
   var card = document.getElementById('card_' + certId);
   var container = document.getElementById('container_' + certId);
@@ -839,7 +1039,7 @@ function toggleCard(certId, forceState) {
   }
   var isHidden = card.style.display === 'none';
   var targetState = typeof forceState !== 'undefined' ? forceState : isHidden;
-  card.style.display = targetState ? '' : 'none';
+  animateSlideToggle(card, targetState);
   if (container) {
     if (targetState) {
       if (container.className.indexOf('expanded') === -1) {
@@ -949,7 +1149,7 @@ function toggleMoreDetails(certId) {
     return;
   }
   var isHidden = content.style.display === 'none';
-  content.style.display = isHidden ? '' : 'none';
+  animateSlideToggle(content, isHidden);
   if (toggleLink) {
     if (isHidden) {
       if (toggleLink.className.indexOf('expanded') === -1) {

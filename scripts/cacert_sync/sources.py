@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import base64
 import datetime
+import hashlib
+import io
+import logging
 import re
+import tarfile
 import time
-from typing import Dict, List, Optional, Set, Tuple
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import requests
 
 from .models import CertificateIdentity, SourceResult
+
+logger = logging.getLogger("ca-cert-sync")
 
 DEFAULT_USER_AGENT = "CACert-Sync/2.0 (+https://github.com/stevezmtstudios/CACert-Sync)"
 _OCTET_RE = re.compile(r"\\([0-7]{1,3})")
@@ -132,6 +139,115 @@ def parse_mozilla_certdata(
             current["CKA_TRUST_SERVER_AUTH"] = stripped.split()[-1]
             continue
 
+        if stripped.startswith("CKA_TRUST_EMAIL_PROTECTION "):
+            current["CKA_TRUST_EMAIL_PROTECTION"] = stripped.split()[-1]
+            continue
+
+        if stripped.startswith("CKA_TRUST_CODE_SIGNING "):
+            current["CKA_TRUST_CODE_SIGNING"] = stripped.split()[-1]
+            continue
+
+        if stripped.startswith("CKA_NSS_MOZILLA_CA_POLICY "):
+            current["CKA_NSS_MOZILLA_CA_POLICY"] = stripped.split()[-1]
+            continue
+
+    if current is not None:
+        objects.append(current)
+
+    cert_objs: List[Dict[str, object]] = []
+    trust_by_issuer_serial: Dict[Tuple[bytes, bytes], Dict[str, object]] = {}
+    trust_by_label: Dict[str, Dict[str, object]] = {}
+
+    for obj in objects:
+        cls_name = obj.get("CKA_CLASS")
+        if cls_name == "CKO_CERTIFICATE" and isinstance(obj.get("CKA_VALUE"), bytes):
+            cert_objs.append(obj)
+        elif cls_name == "CKO_NSS_TRUST":
+            issuer_b = obj.get("CKA_ISSUER")
+            serial_b = obj.get("CKA_SERIAL_NUMBER")
+            if isinstance(issuer_b, bytes) and isinstance(serial_b, bytes):
+                trust_by_issuer_serial[(issuer_b, serial_b)] = obj
+            label = obj.get("CKA_LABEL")
+            if isinstance(label, str) and label:
+                trust_by_label[label] = obj
+
+def _min_distrust_dt(
+    obj: Dict[str, object],
+    trust_obj: Dict[str, object],
+    attr_name: str,
+) -> Optional[datetime.datetime]:
+    candidates = []
+    for candidate_obj in (obj, trust_obj):
+        raw_val = candidate_obj.get(attr_name)
+        if isinstance(raw_val, bytes):
+            parsed_dt = _parse_nss_distrust_after(raw_val)
+            if parsed_dt is not None:
+                candidates.append(parsed_dt)
+    return min(candidates) if candidates else None
+
+
+def parse_mozilla_certdata_with_purposes(
+    text: str,
+    now: Optional[datetime.datetime] = None,
+) -> Tuple[List[CertificateIdentity], Set[str], Dict[str, Set[str]]]:
+    """Parse Mozilla NSS certdata.txt for TLS, S/MIME, and Code Signing trust bits."""
+    utc_now = now or datetime.datetime.now(datetime.timezone.utc)
+    if utc_now.tzinfo is None:
+        utc_now = utc_now.replace(tzinfo=datetime.timezone.utc)
+
+    objects: List[Dict[str, object]] = []
+    current: Optional[Dict[str, object]] = None
+    in_multiline: Optional[str] = None
+    multiline_buf: List[str] = []
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        if in_multiline is not None:
+            if stripped == "END":
+                if current is not None:
+                    current[in_multiline] = _decode_octal_lines(multiline_buf)
+                in_multiline = None
+                multiline_buf = []
+            else:
+                multiline_buf.append(stripped)
+            continue
+
+        if stripped.startswith("CKA_CLASS "):
+            if current is not None:
+                objects.append(current)
+            parts = stripped.split()
+            current = {"CKA_CLASS": parts[-1]}
+            continue
+
+        if current is None:
+            continue
+
+        m_label = re.match(r'^CKA_LABEL\s+UTF8\s+"(.*)"$', stripped)
+        if m_label:
+            current["CKA_LABEL"] = m_label.group(1)
+            continue
+
+        if stripped.endswith("MULTILINE_OCTAL"):
+            attr_name = stripped.split()[0]
+            in_multiline = attr_name
+            multiline_buf = []
+            continue
+
+        if stripped.startswith("CKA_TRUST_SERVER_AUTH "):
+            current["CKA_TRUST_SERVER_AUTH"] = stripped.split()[-1]
+            continue
+
+        if stripped.startswith("CKA_TRUST_EMAIL_PROTECTION "):
+            current["CKA_TRUST_EMAIL_PROTECTION"] = stripped.split()[-1]
+            continue
+
+        if stripped.startswith("CKA_TRUST_CODE_SIGNING "):
+            current["CKA_TRUST_CODE_SIGNING"] = stripped.split()[-1]
+            continue
+
         if stripped.startswith("CKA_NSS_MOZILLA_CA_POLICY "):
             current["CKA_NSS_MOZILLA_CA_POLICY"] = stripped.split()[-1]
             continue
@@ -158,6 +274,7 @@ def parse_mozilla_certdata(
 
     trusted: List[CertificateIdentity] = []
     distrusted_sha256: Set[str] = set()
+    purposes_by_sha256: Dict[str, Set[str]] = {}
 
     for obj in cert_objs:
         der_bytes = obj["CKA_VALUE"]
@@ -181,29 +298,46 @@ def parse_mozilla_certdata(
             continue
 
         server_trust = trust_obj.get("CKA_TRUST_SERVER_AUTH")
-        # CKA_NSS_SERVER_DISTRUST_AFTER lives on CKO_CERTIFICATE in real Mozilla certdata.txt,
-        # but check both obj and trust_obj (and take the earlier cutoff if both exist).
-        distrust_candidates = []
-        for candidate_obj in (obj, trust_obj):
-            raw_val = candidate_obj.get("CKA_NSS_SERVER_DISTRUST_AFTER")
-            if isinstance(raw_val, bytes):
-                parsed_dt = _parse_nss_distrust_after(raw_val)
-                if parsed_dt is not None:
-                    distrust_candidates.append(parsed_dt)
-        distrust_dt = min(distrust_candidates) if distrust_candidates else None
+        email_trust = trust_obj.get("CKA_TRUST_EMAIL_PROTECTION")
+        code_trust = trust_obj.get("CKA_TRUST_CODE_SIGNING")
 
-        if server_trust == "CKT_NSS_NOT_TRUSTED":
-            distrusted_sha256.add(identity.sha256)
-            continue
+        server_distrust_dt = _min_distrust_dt(obj, trust_obj, "CKA_NSS_SERVER_DISTRUST_AFTER")
+        email_distrust_dt = _min_distrust_dt(obj, trust_obj, "CKA_NSS_EMAIL_DISTRUST_AFTER")
 
-        if distrust_dt is not None and utc_now >= distrust_dt:
-            distrusted_sha256.add(identity.sha256)
-            continue
-
+        purposes: Set[str] = set()
         if server_trust == "CKT_NSS_TRUSTED_DELEGATOR":
-            trusted.append(identity)
+            if server_distrust_dt is None or utc_now < server_distrust_dt:
+                purposes.add("tls")
+        if email_trust == "CKT_NSS_TRUSTED_DELEGATOR":
+            if email_distrust_dt is None or utc_now < email_distrust_dt:
+                purposes.add("email")
+        if code_trust == "CKT_NSS_TRUSTED_DELEGATOR":
+            purposes.add("codesign")
 
-    return trusted, distrusted_sha256
+        if purposes:
+            trusted.append(identity)
+            purposes_by_sha256[identity.sha256] = purposes
+            continue
+
+        explicitly_untrusted = any(
+            t == "CKT_NSS_NOT_TRUSTED" for t in (server_trust, email_trust, code_trust)
+        )
+        past_distrust = (server_distrust_dt is not None and utc_now >= server_distrust_dt) or (
+            email_distrust_dt is not None and utc_now >= email_distrust_dt
+        )
+        if explicitly_untrusted or past_distrust:
+            distrusted_sha256.add(identity.sha256)
+
+    return trusted, distrusted_sha256, purposes_by_sha256
+
+
+def parse_mozilla_certdata(
+    text: str,
+    now: Optional[datetime.datetime] = None,
+) -> Tuple[List[CertificateIdentity], Set[str]]:
+    """Parse Mozilla NSS certdata.txt pairing certificate and trust objects."""
+    trusted, distrusted, _ = parse_mozilla_certdata_with_purposes(text, now=now)
+    return trusted, distrusted
 
 
 def fetch_mozilla_certdata(
@@ -216,14 +350,20 @@ def fetch_mozilla_certdata(
         try:
             raw = http_get_bytes(url, timeout=45, max_bytes=25_000_000)
             text = raw.decode("utf-8", errors="replace")
-            trusted, distrusted = parse_mozilla_certdata(text, now=now)
+            trusted, distrusted, purposes_by_sha256 = parse_mozilla_certdata_with_purposes(
+                text, now=now
+            )
             if not trusted:
                 raise ValueError("Parsed 0 trusted certificates from Mozilla certdata.txt")
             return SourceResult(
                 source="mozilla_nss",
                 certs=trusted,
                 ok=True,
-                metadata={"url": url, "distrusted_sha256": distrusted},
+                metadata={
+                    "url": url,
+                    "distrusted_sha256": distrusted,
+                    "purposes_by_sha256": purposes_by_sha256,
+                },
             )
         except Exception as exc:
             errors.append(f"{url}: {exc}")
@@ -380,3 +520,136 @@ def fetch_chrome_root_store(
         ok=False,
         error="; ".join(errors),
     )
+
+
+def _fetch_verified_windows_crt(cert_cdn_base: str, sha1_hex: str) -> Optional[CertificateIdentity]:
+    url = f"{cert_cdn_base.rstrip('/')}/{sha1_hex.upper()}.crt"
+    der_bytes = http_get_bytes(url, timeout=20, max_bytes=1_000_000, retries=1)
+    actual_sha1 = hashlib.sha1(der_bytes).hexdigest().lower()
+    if actual_sha1 != sha1_hex.lower():
+        raise ValueError(
+            f"Windows CTL CDN hash mismatch for {sha1_hex}: got {actual_sha1}"
+        )
+    return CertificateIdentity.from_der(der_bytes)
+
+
+def fetch_windows_authroot_certs(
+    authroot_url: str,
+    cert_cdn_base: str,
+    known_certs_by_sha1: Optional[Dict[str, CertificateIdentity]] = None,
+    trusted_root_certs: Optional[Sequence[CertificateIdentity]] = None,
+    max_workers: int = 12,
+) -> SourceResult:
+    """Fetch & cryptographically verify Windows authrootstl.cab, then download incremental .crt files."""
+    from .revocation import parse_windows_stl_hashes, verify_and_extract_cab_stl
+
+    try:
+        cab_bytes = http_get_bytes(authroot_url, timeout=30, max_bytes=10_000_000)
+        stl_bytes = verify_and_extract_cab_stl(
+            cab_bytes, trusted_root_certs=trusted_root_certs
+        )
+        _, win_sha1, _ = parse_windows_stl_hashes(stl_bytes)
+        if not win_sha1:
+            raise ValueError("Parsed 0 SHA-1 entries from authroot.stl")
+
+        known = known_certs_by_sha1 or {}
+        certs: List[CertificateIdentity] = []
+        missing_hashes: List[str] = []
+        for sha1 in sorted(win_sha1):
+            if sha1 in known:
+                certs.append(known[sha1])
+            else:
+                missing_hashes.append(sha1)
+
+        fetch_errors = 0
+        if missing_hashes:
+            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+                future_map = {
+                    pool.submit(_fetch_verified_windows_crt, cert_cdn_base, sha1): sha1
+                    for sha1 in missing_hashes
+                }
+                for fut in as_completed(future_map):
+                    sha1 = future_map[fut]
+                    try:
+                        cert = fut.result()
+                        if cert is not None:
+                            certs.append(cert)
+                    except Exception as exc:
+                        fetch_errors += 1
+                        logger.debug(f"Windows CTL CDN fetch skipped for {sha1}: {exc}")
+
+        return SourceResult(
+            source="windows_authroot",
+            certs=certs,
+            ok=True,
+            metadata={
+                "url": authroot_url,
+                "authroot_cab_bytes": cab_bytes,
+                "stl_hash_count": len(win_sha1),
+                "cdn_fetched": len(missing_hashes) - fetch_errors,
+                "cdn_errors": fetch_errors,
+            },
+        )
+    except Exception as exc:
+        return SourceResult(
+            source="windows_authroot",
+            certs=[],
+            ok=False,
+            error=str(exc),
+        )
+
+
+def parse_apple_tarball(tar_bytes: bytes) -> List[CertificateIdentity]:
+    """Extract trusted root certificates from apple-oss-distributions/security_certificates tarball."""
+    certs: List[CertificateIdentity] = []
+    seen_sha256: Set[str] = set()
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            norm_path = member.name.replace("\\", "/")
+            if "/certificates/roots/" not in norm_path and not norm_path.startswith("certificates/roots/"):
+                continue
+            basename = norm_path.rsplit("/", 1)[-1]
+            if not basename or basename.startswith("."):
+                continue
+            fobj = tf.extractfile(member)
+            if fobj is None:
+                continue
+            raw = fobj.read()
+            if not raw:
+                continue
+            identity: Optional[CertificateIdentity] = None
+            try:
+                identity = CertificateIdentity.from_der(raw)
+            except Exception:
+                try:
+                    identity = CertificateIdentity.from_pem(raw)
+                except Exception:
+                    identity = None
+            if identity is not None and identity.sha256 not in seen_sha256:
+                seen_sha256.add(identity.sha256)
+                certs.append(identity)
+    return certs
+
+
+def fetch_apple_root_store(tarball_url: str) -> SourceResult:
+    """Download and parse Apple security_certificates root store tarball."""
+    try:
+        tar_bytes = http_get_bytes(tarball_url, timeout=60, max_bytes=60_000_000)
+        certs = parse_apple_tarball(tar_bytes)
+        if not certs:
+            raise ValueError("Parsed 0 certificates from Apple security_certificates tarball")
+        return SourceResult(
+            source="apple_root_store",
+            certs=certs,
+            ok=True,
+            metadata={"url": tarball_url},
+        )
+    except Exception as exc:
+        return SourceResult(
+            source="apple_root_store",
+            certs=[],
+            ok=False,
+            error=str(exc),
+        )

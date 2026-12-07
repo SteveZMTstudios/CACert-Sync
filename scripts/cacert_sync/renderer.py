@@ -78,7 +78,10 @@ class PageRenderer:
 
     def render(
         self,
-        certs_with_sources: Sequence[Tuple[CertificateIdentity, Tuple[str, ...]]],
+        certs_with_sources: Sequence[
+            Tuple[CertificateIdentity, Tuple[str, ...]]
+            | Tuple[CertificateIdentity, Tuple[str, ...], Tuple[str, ...]]
+        ],
         output_html_path: Path,
         output_json_path: Path,
         output_js_path: Path,
@@ -95,7 +98,12 @@ class PageRenderer:
         cert_list_html: List[str] = []
         index_records: List[Dict[str, object]] = []
 
-        for idx, (cert, sources) in enumerate(sorted_items):
+        for idx, item in enumerate(sorted_items):
+            if len(item) == 3:
+                cert, sources, purposes = item
+            else:
+                cert, sources = item
+                purposes = ("tls",)
             cert_id = f"cert_{idx}"
             cert_stem = cert.normalized_filename().stem
             cert_file_rel = f"certs/{cert_stem}.crt"
@@ -140,6 +148,7 @@ class PageRenderer:
                     "sha256": cert.sha256,
                     "spkiSha256": cert.spki_sha256,
                     "sources": list(sources),
+                    "purposes": list(purposes),
                     "searchText": f"{display_name} {issuer_disp} {valid_until} {search_extra}",
                 }
             )

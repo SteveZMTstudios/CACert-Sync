@@ -270,6 +270,20 @@ test('normalizeDomaineeChain and normalizeTrusticoChain parse chain and fingerpr
   }, '2026-12-07T00:00:00Z');
   assert.equal(tr.roots.length, 1);
   assert.equal(tr.roots[0].subject, 'CN=Root CA');
+
+  const trCross = normalizeTrusticoChain('example.com', {
+    success: true,
+    data: {
+      chain: [
+        { type: 'leaf', info: { subject: { commonName: 'example.com' }, issuer: { commonName: 'GTS Root R1' }, fingerprints: { sha1: '11'.repeat(20), sha256: '22'.repeat(32) } } },
+        { type: 'root', isTrustAnchor: true, info: { subject: { commonName: 'GTS Root R1' }, issuer: { commonName: 'GlobalSign Root CA' }, fingerprints: { sha1: '33'.repeat(20), sha256: '44'.repeat(32) } } },
+      ],
+    },
+  }, '2026-12-07T00:00:00Z');
+  assert.equal(trCross.chain[1].role, 'root');
+  assert.equal(trCross.chain[1].selfSigned, false);
+  assert.equal(trCross.chain[1].sha256, '44'.repeat(32));
+  assert.equal(trCross.roots.length, 0);
 });
 
 test('queryPublicApiPool falls back across providers and passes configured API keys', async () => {
