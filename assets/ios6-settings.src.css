@@ -1012,12 +1012,6 @@ body.pinstripe {
           transform: rotate(90deg);
 }
 
-.ios-list-arrow {
-  -webkit-transition: -webkit-transform 0.2s ease;
-     -moz-transition: -moz-transform 0.2s ease;
-          transition: transform 0.2s ease;
-}
-
 .chain-meta-bar {
   font-size: 12px;
   color: #4d5a6d;

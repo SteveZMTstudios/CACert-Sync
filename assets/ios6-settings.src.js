@@ -945,47 +945,25 @@ function animateSlideToggle(el, expand) {
     clearTimeout(el._slideTimer);
     el._slideTimer = null;
   }
-  var supportsTransition = ('transition' in el.style) || ('WebkitTransition' in el.style);
-  if (!supportsTransition) {
+  // Skip animations on iPhone/iOS/legacy devices to avoid layout freeze on low-end CPUs.
+  var useFade = ('transition' in el.style) && !isMobileOrLegacyDevice();
+  if (!useFade || !expand) {
+    el.style.transition = '';
+    el.style.opacity = '';
     el.style.display = expand ? '' : 'none';
     return;
   }
-  if (expand) {
-    el.style.display = '';
-    el.style.overflow = 'hidden';
-    el.style.maxHeight = '0px';
-    el.style.opacity = '0';
-    el.style.transition = 'max-height 0.22s ease-out, opacity 0.18s ease-out';
-    // Force reflow before expanding to target height
-    void el.offsetHeight;
-    var targetHeight = el.scrollHeight || 600;
-    el.style.maxHeight = targetHeight + 'px';
+  el.style.opacity = '0';
+  el.style.display = '';
+  el.style.transition = 'opacity 0.16s ease-out';
+  el._slideTimer = setTimeout(function() {
     el.style.opacity = '1';
     el._slideTimer = setTimeout(function() {
-      el.style.maxHeight = '';
-      el.style.overflow = '';
       el.style.transition = '';
       el.style.opacity = '';
       el._slideTimer = null;
-    }, 240);
-  } else {
-    var currentHeight = el.scrollHeight || 0;
-    el.style.overflow = 'hidden';
-    el.style.maxHeight = currentHeight + 'px';
-    el.style.opacity = '1';
-    el.style.transition = 'max-height 0.2s ease-in, opacity 0.16s ease-in';
-    void el.offsetHeight;
-    el.style.maxHeight = '0px';
-    el.style.opacity = '0';
-    el._slideTimer = setTimeout(function() {
-      el.style.display = 'none';
-      el.style.maxHeight = '';
-      el.style.overflow = '';
-      el.style.transition = '';
-      el.style.opacity = '';
-      el._slideTimer = null;
-    }, 220);
-  }
+    }, 180);
+  }, 16);
 }
 
 function toggleCard(certId, forceState) {
