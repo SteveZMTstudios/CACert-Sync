@@ -88,7 +88,15 @@ def build_aggregate_bundles(
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     payload_items = []
+    seen_issuer_serial: set[Tuple[bytes, str]] = set()
     for cf, cert in cert_identities:
+        # iOS Keychain (SecItemAdd) keys certificates by (Issuer, SerialNumber).
+        # Including two certs with identical issuer+serial causes errSecDuplicateItem
+        # and aborts the entire .mobileconfig installation on iOS 6+.
+        key = (cert.issuer_der, cert.serial_hex)
+        if key in seen_issuer_serial:
+            continue
+        seen_issuer_serial.add(key)
         payload_items.append(
             {
                 "PayloadCertificateFileName": cf.name,

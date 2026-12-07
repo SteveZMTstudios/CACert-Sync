@@ -601,9 +601,12 @@ class SecurityRegressionTests(unittest.TestCase):
 
         c1, _ = _make_root_cert("Mobileconfig Root 1", serial=61)
         c2, _ = _make_root_cert("Mobileconfig Root 2", serial=62)
+        # Duplicate issuer + serial (different validity/DER) must be deduplicated in .mobileconfig
+        c1_dup, _ = _make_root_cert("Mobileconfig Root 1", serial=61)
         certs_dir = self.root / "certs_mc"
         certs_dir.mkdir(parents=True, exist_ok=True)
         (certs_dir / c1.normalized_filename()).write_text(c1.pem, encoding="utf-8")
+        (certs_dir / f"dup_{c1_dup.normalized_filename()}").write_text(c1_dup.pem, encoding="utf-8")
         (certs_dir / c2.normalized_filename()).write_text(c2.pem, encoding="utf-8")
 
         build_aggregate_bundles(certs_dir)
@@ -613,7 +616,8 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertEqual(plist_obj["PayloadType"], "Configuration")
         self.assertEqual(len(plist_obj["PayloadContent"]), 2)
         self.assertEqual(plist_obj["PayloadContent"][0]["PayloadType"], "com.apple.security.root")
-        self.assertIn(c1.der, [item["PayloadContent"] for item in plist_obj["PayloadContent"]])
+        payload_ders = [item["PayloadContent"] for item in plist_obj["PayloadContent"]]
+        self.assertTrue(c1.der in payload_ders or c1_dup.der in payload_ders)
 
     def test_multi_cn_and_ou_fallback_display_name(self) -> None:
         from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
