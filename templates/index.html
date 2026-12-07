@@ -4,8 +4,10 @@
 <head>
   <title>可信CA证书库</title>
   <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https://www.w3.org https://jigsaw.w3.org; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src {{CSP_CONNECT_SRC}};">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" type="text/css" href="templates/assets/ios6-settings.css">
+  <!--[if lt IE 9]><link rel="stylesheet" type="text/css" href="templates/assets/ios6-settings-css21.css"><![endif]-->
 </head>
 
 <body class="pinstripe no-js">
@@ -22,19 +24,16 @@
         </div>
         <div class="hero-right">
           <h1 id="heroTitle">证书管理</h1>
-          <p id="heroDesc1">此处收集来自 Debian Repo 和 Mozilla PEM 证书链的根证书颁发机构证书，可用于旧式浏览器和系统证书库更新。</p>
-          <p id="heroDesc2">证书库每年从多个上游刷新，请在 <a href="https://github.com/stevezmtstudios/CACert-Sync" target="_blank"
-              id="heroGithubLink">GitHub 仓库</a>
-            上给我们星标。</p>
+          <p id="heroDesc1">此处收集来自 Mozilla NSS（全用途）、Chrome Root Store、Microsoft Windows 与 Apple 的权威可信根证书，并经过 OneCRL、CCADB 与 Windows 吊销清单交叉过滤，可用于旧式浏览器和系统证书库更新。</p>
+          <p id="heroDesc2">证书库定期从上游刷新并支持应急吊销更新，请在 <a href="https://github.com/stevezmtstudios/CACert-Sync" target="_blank" id="heroGithubLink">GitHub 仓库</a>上给我们星标。</p>
         </div>
       </div>
 
       <div class="ios-group-header" id="statusHeader">状态</div>
       <div class="ios-group rounded">
         <div class="ios-cell info-cell">
-          <span class="ios-cell-icon"><img src="templates/assets/timedate@32x32.png" alt="更新信息" width="22"
-              height="22"></span>
-          <span class="ios-cell-main" id="lastUpdatedCell">最后更新日期：{{LAST_UPDATED}}</span><br />
+          <span class="ios-cell-icon"><img src="templates/assets/timedate@32x32.png" alt="更新信息" width="22" height="22"></span>
+          <span class="ios-cell-main" id="lastUpdatedCell">最后更新日期：{{LAST_UPDATED}}</span><br>
           <span class="ios-cell-main" id="certCountCell">当前包含 {{CERTIFICATE_COUNT}} 个证书</span>
         </div>
       </div>
@@ -42,8 +41,7 @@
       <noscript>
         <div class="ios-group-header">提示</div>
         <div class="ios-group rounded">
-          <div class="ios-cell warning-cell">该页面的搜索和证书链检测功能需要启用 JavaScript。若浏览器过旧或禁用了 JavaScript，建议使用桌面环境的 openssl
-            进行证书链检查。</div>
+          <div class="ios-cell warning-cell">当前环境未启用 JavaScript：证书链检测将通过标准表单提交到服务端接口；您也可以在桌面环境通过 openssl s_client 检查证书链。</div>
         </div>
       </noscript>
 
@@ -51,34 +49,33 @@
       <div class="ios-group rounded">
         <div class="ios-cell">
           <span class="ios-cell-main" id="packLabel">聚合证书包：</span>
-          <a href="certs/all/cacerts.pem" class="download-link"><button type="button" class="ios-btn"
-              id="btnDownloadPem">下载 PEM</button></a>
-          <a href="certs/all/cacerts.crt" class="download-link"><button type="button" class="ios-btn"
-              id="btnDownloadCrt">下载 CRT</button></a>
-          <a href="certs/all/cacerts.p12" class="download-link"><button type="button" class="ios-btn"
-              id="btnDownloadP12">下载 P12</button></a>
-          <a href="certs/all/cacert.der" class="download-link"><button type="button" class="ios-btn"
-              id="btnDownloadDer">下载 DER</button></a>
+          <a href="certs/all/cacerts.pem" class="download-link"><span class="ios-btn" id="btnDownloadPem">下载 PEM</span></a>
+          <a href="certs/all/cacerts.crt" class="download-link"><span class="ios-btn" id="btnDownloadCrt">下载 CRT</span></a>
+          <a href="certs/all/cacerts.p12" class="download-link"><span class="ios-btn" id="btnDownloadP12">下载 P12</span></a>
+          <a href="certs/all/cacert.der" class="download-link"><span class="ios-btn" id="btnDownloadDer">下载 DER</span></a>
+          <a href="certs/all/cacerts.mobileconfig" class="download-link"><span class="ios-btn" id="btnDownloadMobileconfig">下载 Mobileconfig</span></a>
         </div>
         <div class="ios-cell">
           <span class="ios-cell-main" id="winLabel">Windows 受信任根列表：</span>
-          <a href="https://ctldl.windowsupdate.com/msdownload/update/v3/static/trustedr/en/authrootstl.cab"
-            class="download-link"><button type="button" class="ios-btn" id="btnDownloadWin">下载
-              authrootstl.cab</button></a>
+          <a href="certs/all/authrootstl.cab" class="download-link"><span class="ios-btn" id="btnDownloadWin">下载 authrootstl.cab</span></a>
         </div>
         <div class="ios-cell">
           <span class="ios-cell-main" id="mozLabel">Mozilla 受信任根列表：</span>
-          <a href="https://curl.se/ca/cacert.pem" class="download-link"><button type="button" class="ios-btn"
-              id="btnDownloadMoz">下载 Mozilla CA 证书（PEM）</button></a>
+          <a href="https://curl.se/ca/cacert.pem" class="download-link"><span class="ios-btn" id="btnDownloadMoz">下载 Mozilla CA 证书（PEM）</span></a>
         </div>
       </div>
 
       <div class="ios-group-header" id="chainHeader">证书链检测</div>
       <div class="ios-group rounded">
         <div class="ios-cell control-cell">
-          <input type="text" id="urlInput" class="ios-input" placeholder="例如: https://example.com">
-          <button type="button" class="ios-btn-blue" onclick="checkCertChain()" id="btnCheckChain">检测</button>
-          <button type="button" class="ios-btn" onclick="resetTable()" id="btnResetChain">重置</button>
+          <form id="chainForm" class="chain-form" method="get" action="{{CHAIN_FORM_ACTION}}" onsubmit="return handleChainFormSubmit(event)">
+            <input type="hidden" name="format" value="html">
+            <input type="hidden" name="mode" value="auto">
+            <label for="urlInput" id="urlInputLabel" style="display:none;">域名</label>
+            <input type="text" name="host" id="urlInput" class="ios-input" value="">
+            <button type="submit" class="ios-btn-blue" id="btnCheckChain">检测</button>
+            <button type="button" class="ios-btn" onclick="resetTable()" id="btnResetChain">重置</button>
+          </form>
         </div>
         <div class="ios-cell" id="chainResults" style="display:none;"></div>
       </div>
@@ -86,8 +83,8 @@
       <div class="ios-group-header" id="searchHeader">搜索证书</div>
       <div class="ios-group rounded">
         <div class="ios-cell control-cell">
-          <input type="text" id="searchInput" class="ios-input search-input-full" placeholder="搜索证书名称、颁发者、有效期..."
-            onkeyup="searchTable()">
+          <label for="searchInput" id="searchInputLabel" style="display:none;">搜索证书</label>
+          <input type="text" id="searchInput" class="ios-input search-input-full" value="" onkeyup="searchTable()">
         </div>
       </div>
 
@@ -103,10 +100,22 @@
         导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br>
         页面设计版权所有 &copy; <span id="copyright-year">2026</span> SteveZMT
       </div>
+
+      <div class="w3c-badges">
+        <p>
+          <a href="https://validator.w3.org/check?uri=referer"><img
+            src="https://www.w3.org/Icons/valid-html401" alt="Valid HTML 4.01 Transitional" height="31" width="88" style="border:0;"></a>
+          <a href="https://jigsaw.w3.org/css-validator/check/referer"><img
+            style="border:0;width:88px;height:31px"
+            src="https://jigsaw.w3.org/css-validator/images/vcss"
+            alt="Valid CSS!"></a>
+        </p>
+      </div>
     </div>
   </div>
 
   <script type="text/javascript" src="templates/assets/ios6-legacy-polyfills.js"></script>
+  <script type="text/javascript" src="certs/index.js"></script>
   <script type="text/javascript" src="templates/assets/ios6-settings.js"></script>
   <script type="text/javascript" src="templates/assets/ios6-lang.js"></script>
 </body>

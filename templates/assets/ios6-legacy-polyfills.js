@@ -28,66 +28,149 @@
   }
 
   if (!window.Promise) {
-    window.Promise = function(executor) {
-      var state = 'pending';
-      var value;
-      var callbacks = [];
+    (function () {
+      function isThenable(value) {
+        return value && (typeof value === 'object' || typeof value === 'function') && typeof value.then === 'function';
+      }
 
-      function flush() {
-        setTimeout(function(){
-          var idx;
-          for (idx = 0; idx < callbacks.length; idx++) {
-            callbacks[idx](state, value);
+      function Promise(executor) {
+        if (!(this instanceof Promise)) {
+          return new Promise(executor);
+        }
+        var self = this;
+        self._state = 0;
+        self._value = undefined;
+        self._handlers = [];
+
+        function fulfill(value) {
+          self._settle(1, value);
+        }
+
+        function reject(reason) {
+          self._settle(2, reason);
+        }
+
+        function resolve(value) {
+          if (self._state !== 0) { return; }
+          if (value === self) {
+            reject(new TypeError('Chaining cycle detected'));
+            return;
+          }
+          if (isThenable(value)) {
+            var called = false;
+            try {
+              value.then(function (next) {
+                if (called) { return; }
+                called = true;
+                resolve(next);
+              }, function (reason) {
+                if (called) { return; }
+                called = true;
+                reject(reason);
+              });
+            } catch (err) {
+              if (!called) {
+                called = true;
+                reject(err);
+              }
+            }
+            return;
+          }
+          fulfill(value);
+        }
+
+        try {
+          executor(resolve, reject);
+        } catch (err) {
+          reject(err);
+        }
+      }
+
+      Promise.prototype._settle = function (state, value) {
+        if (this._state !== 0) { return; }
+        this._state = state;
+        this._value = value;
+        var handlers = this._handlers;
+        this._handlers = [];
+        for (var i = 0; i < handlers.length; i++) {
+          this._dispatch(handlers[i]);
+        }
+      };
+
+      Promise.prototype._dispatch = function (handler) {
+        var self = this;
+        setTimeout(function () {
+          var callback = self._state === 1 ? handler.onFulfilled : handler.onRejected;
+          if (typeof callback !== 'function') {
+            if (self._state === 1) { handler.resolve(self._value); }
+            else { handler.reject(self._value); }
+            return;
+          }
+          try {
+            handler.resolve(callback(self._value));
+          } catch (err) {
+            handler.reject(err);
           }
         }, 0);
-      }
+      };
 
-      function resolve(v) {
-        if (state !== 'pending') { return; }
-        state = 'fulfilled';
-        value = v;
-        flush();
-      }
-
-      function reject(r) {
-        if (state !== 'pending') { return; }
-        state = 'rejected';
-        value = r;
-        flush();
-      }
-
-      this.then = function(onFulfilled, onRejected) {
-        return new window.Promise(function(res, rej){
-          callbacks.push(function(currentState, currentValue){
-            try {
-              if (currentState === 'rejected') {
-                if (typeof onRejected === 'function') { res(onRejected(currentValue)); }
-                else { rej(currentValue); }
-              } else {
-                if (typeof onFulfilled === 'function') { res(onFulfilled(currentValue)); }
-                else { res(currentValue); }
-              }
-            } catch (e) {
-              rej(e);
-            }
-          });
+      Promise.prototype.then = function (onFulfilled, onRejected) {
+        var self = this;
+        return new Promise(function (resolve, reject) {
+          var handler = {
+            onFulfilled: onFulfilled,
+            onRejected: onRejected,
+            resolve: resolve,
+            reject: reject
+          };
+          if (self._state === 0) {
+            self._handlers.push(handler);
+          } else {
+            self._dispatch(handler);
+          }
         });
       };
 
-      try { executor(resolve, reject); } catch (e2) { reject(e2); }
-    };
+      Promise.prototype['catch'] = function (onRejected) {
+        return this.then(null, onRejected);
+      };
 
-    window.Promise.prototype.catch = function(cb){
-      return this.then(null, cb);
-    };
+      Promise.resolve = function (value) {
+        return new Promise(function (resolve) { resolve(value); });
+      };
 
-    window.Promise.resolve = function(v){
-      return new window.Promise(function(res){ res(v); });
-    };
+      Promise.reject = function (reason) {
+        return new Promise(function (resolve, reject) { reject(reason); });
+      };
 
-    window.Promise.reject = function(err){
-      return new window.Promise(function(res, rej){ rej(err); });
-    };
+      Promise.all = function (values) {
+        return new Promise(function (resolve, reject) {
+          var results = [];
+          var remaining = values.length;
+          var i;
+          if (remaining === 0) { resolve(results); return; }
+          for (i = 0; i < values.length; i++) {
+            (function (index) {
+              Promise.resolve(values[index]).then(function (value) {
+                results[index] = value;
+                remaining--;
+                if (remaining === 0) { resolve(results); }
+              }, reject);
+            })(i);
+          }
+        });
+      };
+
+      Promise.race = function (values) {
+        return new Promise(function (resolve, reject) {
+          for (var i = 0; i < values.length; i++) {
+            Promise.resolve(values[i]).then(resolve, reject);
+          }
+        });
+      };
+
+      window.Promise = Promise;
+    })();
   }
 
   if (!window.fetch) {
@@ -113,7 +196,7 @@
           if (xhr.readyState !== 4) { return; }
 
           status = xhr.status === 1223 ? 204 : xhr.status;
-          ok = (status >= 200 && status < 300) || status === 0;
+          ok = (status >= 200 && status < 300) || (status === 0 && window.location && window.location.protocol === 'file:');
 
           response = {
             ok: ok,

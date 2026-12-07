@@ -1,0 +1,11 @@
+name = "cacert-sync-ca-check"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+compatibility_flags = ["nodejs_compat"]
+
+# 可选上游 API Key（建议通过 `wrangler secret put <NAME>` 注入，勿提交明文）：
+# A2Z_API_KEY
+# DOMAINEE_API_KEY
+# TRUSTICO_API_KEY
+# SSLTEST_API_KEY
+# CERTSPOTTER_API_KEY

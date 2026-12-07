@@ -2,10 +2,9 @@ name: CA Certificate Sync
 
 on:
   schedule:
-    # 每年6月15日下午4:04运行
-    # I AM THE STORM THAT IS APPROACHING
-    - cron: '4 16 15 6 *'
-  workflow_dispatch: 
+    # 保持半年度证书更迭（每年6月15日与12月15日），应急吊销由人工通过 workflow_dispatch 手动触发
+    - cron: '4 16 15 6,12 *'
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,80 +13,72 @@ permissions:
 jobs:
   sync-certificates:
     runs-on: ubuntu-latest
-    
+
     steps:
       - name: 检出代码
-        uses: actions/checkout@v3
-      
-      - name: 设置Python环境
-        uses: actions/setup-python@v4
+        uses: actions/checkout@v4
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.12'
           cache: 'pip'
-      
+
+      - name: 设置 Node.js 环境
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
       - name: 安装依赖
         run: |
-          python -m pip install --upgrade pip
-          sudo pip install -r requirements.txt
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+          npm ci
           sudo apt-get update
-          sudo apt-get install -y ca-certificates libnss3-tools openssl cabextract wget
-      
-      - name: 同步证书
+          sudo apt-get install -y openssl cabextract
+
+      - name: 构建前端并运行安全回归测试
         run: |
-          # 使用sudo执行脚本以获取root权限
-          sudo python3 scripts/sync_certificates.py --clean | tee run.log
-          # 获取证书数量
-          CERT_COUNT=$(find certs -name "*.crt" | wc -l)
-          echo "收集到 $CERT_COUNT 个证书"
-          
-          # 修复权限
-          sudo chmod -R 755 certs
-          sudo chmod 644 certs/*.crt
-          sudo chmod 644 index.html
-          
-          # 复制assets到根目录
-          mkdir -p assets
-          cp -r templates/assets/* assets/
-      
+          test -s revoked-overrides.txt
+          grep -q "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b" revoked-overrides.txt
+          grep -q "40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367" revoked-overrides.txt
+          npm run build
+          .venv/bin/python scripts/test_certificate_sync.py --no-preview
+          node --test worker/test_workers.mjs
+
+      - name: 同步与审计证书（fail-closed）
+        run: |
+          .venv/bin/python scripts/sync_certificates.py --clean | tee run.log
+          CERT_COUNT=$(find certs -maxdepth 1 -name "*.crt" | wc -l)
+          echo "收集到 $CERT_COUNT 个受信任根证书"
+          .venv/bin/python scripts/sync_certificates.py --audit-only
+
       - name: 提交证书更新
         run: |
-          # 配置Git用户
           git config --global user.name "GitHub Actions Bot"
           git config --global user.email "actions@github.com"
-          
-          # 设置SSH密钥
+
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan github.com >> ~/.ssh/known_hosts
-          
-          # 添加更改并提交
-          git add -f certs/ index.html assets/
-          
-          # 获取当前日期
+
+          git add -f certs/ index.html assets/ blacklist.txt
+
           DATE=$(date +"%Y-%m-%d")
-          
-          # 提交和推送
           git commit -m "更新CA证书库 ($DATE)" || echo "没有更改需要提交"
-          
-          # 使用SSH方式推送
+
           git remote set-url origin git@github.com:${GITHUB_REPOSITORY}.git
           git push origin HEAD:${GITHUB_REF}
 
       - name: 压缩日志文件
         if: always()
         run: |
-          # 创建日志目录
           mkdir -p logs
-          
-          # 复制所有日志文件到logs目录
-          find . -name "*.log" -exec cp {} logs/ \;
-          find . -name "*log*" -type f -not -path "*/\.*" -not -path "*/logs/*" -exec cp {} logs/ \;
-          
-          # 压缩日志文件
+          cp run.log logs/ 2>/dev/null || true
           tar -czvf logs.tar.gz logs/
-          
-          echo "日志文件已压缩为 logs.tar.gz"
 
       - name: 上传日志文件
         uses: actions/upload-artifact@v4
@@ -96,7 +87,7 @@ jobs:
           name: logs
           path: logs.tar.gz
           retention-days: 60
-      
+
       - name: 获取当前日期时间
         id: datetime
         run: |
@@ -105,18 +96,17 @@ jobs:
           echo "isodate=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_OUTPUT
 
       - name: 创建新版本
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           name: "CA证书库 ${{ steps.datetime.outputs.date }}"
           tag_name: "release-${{ steps.datetime.outputs.datetime }}"
           body: |
             CA证书自动更新，发布日期: ${{ steps.datetime.outputs.isodate }}
-            
-            此版本包含从以下来源收集的最新CA根证书:
-            - Ubuntu ca-certificates
-            - Firefox的PEM证书链
-            - Microsoft Windows证书更新
-            - Python certifi库
+
+            权威信任锚来源:
+            - Mozilla NSS certdata.txt (含 trust 状态与 distrust-after 校验)
+            - Chrome Root Store (trust_anchors)
+            - 吊销交叉过滤: Mozilla OneCRL, CCADB Removed, Windows Disallowed STL, revoked-overrides.txt
           draft: false
           prerelease: false
         env:
