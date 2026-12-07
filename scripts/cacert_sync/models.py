@@ -32,7 +32,8 @@ def _extract_name_attr(name: x509.Name, oid: x509.ObjectIdentifier) -> str:
     attrs = name.get_attributes_for_oid(oid)
     if not attrs:
         return ""
-    val = attrs[0].value
+    # Take the last (most specific / leaf-most) RDN value for ADCS-style multi-CN DNs.
+    val = attrs[-1].value
     return val if isinstance(val, str) else str(val)
 
 
@@ -165,6 +166,7 @@ class CertificateIdentity:
     serial_hex: str
     subject_cn: str
     subject_o: str
+    subject_ou: str
     issuer_cn: str
     issuer_o: str
     full_subject: str
@@ -240,6 +242,7 @@ class CertificateIdentity:
             serial_hex=serial_hex,
             subject_cn=_extract_name_attr(cert.subject, NameOID.COMMON_NAME),
             subject_o=_extract_name_attr(cert.subject, NameOID.ORGANIZATION_NAME),
+            subject_ou=_extract_name_attr(cert.subject, NameOID.ORGANIZATIONAL_UNIT_NAME),
             issuer_cn=_extract_name_attr(cert.issuer, NameOID.COMMON_NAME),
             issuer_o=_extract_name_attr(cert.issuer, NameOID.ORGANIZATION_NAME),
             full_subject=_format_name(cert.subject),
@@ -259,14 +262,14 @@ class CertificateIdentity:
 
     @property
     def display_name(self) -> str:
-        return self.subject_cn or self.subject_o or f"CA_{self.sha1[:8]}"
+        return self.subject_cn or self.subject_ou or self.subject_o or f"CA_{self.sha1[:8]}"
 
     @property
     def issuer_display(self) -> str:
         return self.subject_o or self.subject_cn or self.issuer_o or self.issuer_cn or "未知"
 
     def normalized_filename(self) -> Path:
-        base = self.subject_cn or self.subject_o or f"ca_{self.sha1[:8]}"
+        base = self.subject_cn or self.subject_ou or self.subject_o or f"ca_{self.sha1[:8]}"
         safe_name = re.sub(r"[^a-zA-Z0-9_-]", "_", base)
         safe_name = re.sub(r"_+", "_", safe_name).strip("_")
         if len(safe_name) > 50:

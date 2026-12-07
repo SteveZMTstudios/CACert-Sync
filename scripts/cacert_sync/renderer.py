@@ -12,6 +12,14 @@ from typing import Dict, Iterable, List, Sequence, Tuple
 from .models import CertificateIdentity
 
 
+_SOURCE_LABELS = {
+    "mozilla": "Mozilla NSS",
+    "chrome": "Chrome Root Store",
+    "windows": "Microsoft Windows",
+    "apple": "Apple Root Store",
+}
+
+
 def _esc(value: object) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
@@ -110,6 +118,7 @@ class PageRenderer:
 
             display_name = cert.display_name
             issuer_disp = cert.issuer_display
+            sources_disp = ", ".join(_SOURCE_LABELS.get(s, s) for s in sources) if sources else "未知"
             valid_until = cert.not_after
             sha1_colons = _format_fingerprint(cert.sha1)
             sha256_colons = _format_fingerprint(cert.sha256)
@@ -193,6 +202,10 @@ class PageRenderer:
               <div class="cert-metadata-row">
                 <span class="meta-label">文件名</span>
                 <span class="meta-value">{_esc(cert_stem)}.crt</span>
+              </div>
+              <div class="cert-metadata-row">
+                <span class="meta-label">权威来源</span>
+                <span class="meta-value">{_esc(sources_disp)}</span>
               </div>
               <a href="javascript:void(0)" class="cert-more-toggle" onclick="return handleMoreToggleClick(event, '{_esc(cert_id)}')" id="more_toggle_link_{_esc(cert_id)}">
                 <span class="ios-list-item cert-more-toggle-row">

@@ -142,6 +142,7 @@ function translateCardDetails(lang) {
     '包含': { 'en': 'Includes', 'zh': '包含' },
     '有效期至': { 'en': 'Expires on', 'zh': '有效期至' },
     '文件名': { 'en': 'Filename', 'zh': '文件名' },
+    '权威来源': { 'en': 'Authoritative Sources', 'zh': '权威来源' },
     '版本': { 'en': 'Version', 'zh': '版本' },
     '序列号': { 'en': 'Serial Number', 'zh': '序列号' },
     '签名算法': { 'en': 'Signature Algorithm', 'zh': '签名算法' },

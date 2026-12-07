@@ -133,6 +133,10 @@ function translateCardDetails(lang) {
       'en': 'Filename',
       'zh': '文件名'
     },
+    '权威来源': {
+      'en': 'Authoritative Sources',
+      'zh': '权威来源'
+    },
     '版本': {
       'en': 'Version',
       'zh': '版本'

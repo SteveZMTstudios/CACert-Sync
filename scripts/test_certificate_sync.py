@@ -615,6 +615,51 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertEqual(plist_obj["PayloadContent"][0]["PayloadType"], "com.apple.security.root")
         self.assertIn(c1.der, [item["PayloadContent"] for item in plist_obj["PayloadContent"]])
 
+    def test_multi_cn_and_ou_fallback_display_name(self) -> None:
+        from cryptography.hazmat.primitives.asymmetric import rsa as _rsa
+        from cryptography.x509.oid import NameOID as _NameOID
+        import datetime as _dt
+
+        key = _rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        name = x509.Name([
+            x509.NameAttribute(_NameOID.COMMON_NAME, "Configuration"),
+            x509.NameAttribute(_NameOID.COMMON_NAME, "Services"),
+            x509.NameAttribute(_NameOID.COMMON_NAME, "Posta CA Root"),
+        ])
+        now = _dt.datetime.now(_dt.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(701)
+            .not_valid_before(now - _dt.timedelta(days=1))
+            .not_valid_after(now + _dt.timedelta(days=365))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256())
+        )
+        ident = CertificateIdentity.from_der(cert.public_bytes(serialization.Encoding.DER))
+        self.assertEqual(ident.display_name, "Posta CA Root")
+
+        ou_name = x509.Name([
+            x509.NameAttribute(_NameOID.ORGANIZATION_NAME, "Example Org"),
+            x509.NameAttribute(_NameOID.ORGANIZATIONAL_UNIT_NAME, "Example Root CA G2"),
+        ])
+        ou_cert = (
+            x509.CertificateBuilder()
+            .subject_name(ou_name)
+            .issuer_name(ou_name)
+            .public_key(key.public_key())
+            .serial_number(702)
+            .not_valid_before(now - _dt.timedelta(days=1))
+            .not_valid_after(now + _dt.timedelta(days=365))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256())
+        )
+        ou_ident = CertificateIdentity.from_der(ou_cert.public_bytes(serialization.Encoding.DER))
+        self.assertEqual(ou_ident.display_name, "Example Root CA G2")
+        self.assertEqual(ou_ident.issuer_display, "Example Org")
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="CACert-Sync 离线安全回归测试")
