@@ -1246,6 +1246,395 @@ window.rerenderActiveResults = function() {
   }
 };
 
+var TRANSPARENCY_REPO = 'SteveZMTstudios/CACert-Sync';
+var TRANSPARENCY_IDENTITIES = [
+  'https://github.com/SteveZMTstudios/CACert-Sync/.github/workflows/sync-certificates.yml@refs/heads/main',
+  'https://github.com/stevezmtstudios/CACert-Sync/.github/workflows/sync-certificates.yml@refs/heads/main'
+];
+var TRANSPARENCY_ISSUER = 'https://token.actions.githubusercontent.com';
+var TRANSPARENCY_TUF_ROOT = 'https://tuf-repo-cdn.sigstore.dev/1.root.json';
+var TRANSPARENCY = {
+  state: 'pending',
+  sourceCommit: '',
+  checked: 0,
+  reasonZh: '',
+  reasonEn: ''
+};
+
+function transparencyCopy(zh, en) {
+  var lang = (typeof window.currentLang !== 'undefined') ? window.currentLang : 'zh';
+  return lang === 'en' ? en : zh;
+}
+
+function setTransparencyIcon(state) {
+  var icon = document.getElementById('transparencyIcon');
+  if (icon) { icon.src = 'assets/transparency-' + state + '.svg'; }
+}
+
+window.renderTransparencyStatus = function() {
+  var statusEl = document.getElementById('transparencyStatus');
+  var detailEl = document.getElementById('transparencyDetail');
+  var cell = document.getElementById('transparencyCell');
+  if (!statusEl || !detailEl) { return; }
+
+  setTransparencyIcon(
+    TRANSPARENCY.state === 'ok'
+      ? 'ok'
+      : (TRANSPARENCY.state === 'checking' ? 'checking' : 'fail')
+  );
+
+  if (TRANSPARENCY.state === 'ok') {
+    statusEl.textContent = transparencyCopy(
+      '根证书来源可经受透明计算检验。',
+      'Root certificate provenance passes transparent-computing verification.'
+    );
+    if (cell) { cell.className = 'ios-cell info-cell'; }
+    detailEl.textContent = transparencyCopy(
+      '构建输入提交 ' + TRANSPARENCY.sourceCommit + '；GitHub Attestation bundle 已通过 Sigstore 签名、证书链、工作流身份与主体摘要核验；本页 ' + TRANSPARENCY.checked + ' 个文件与证据一致。',
+      'Build input commit ' + TRANSPARENCY.sourceCommit + '; the GitHub attestation bundle passed Sigstore signature, certificate-chain, workflow-identity, and subject-digest verification; all ' + TRANSPARENCY.checked + ' checked files match the evidence.'
+    );
+  } else if (TRANSPARENCY.state === 'checking') {
+    statusEl.textContent = transparencyCopy('正在核验…', 'Verifying…');
+    if (cell) { cell.className = 'ios-cell info-cell'; }
+    detailEl.textContent = transparencyCopy(
+      '正在验证 Sigstore bundle、工作流身份与产物摘要…',
+      'Verifying the Sigstore bundle, workflow identity, and artifact digests…'
+    );
+  } else {
+    statusEl.textContent = transparencyCopy('当前状态无法核验。', 'Current state cannot be verified.');
+    if (cell) { cell.className = 'ios-cell info-cell warning-cell'; }
+    if (TRANSPARENCY.reasonZh || TRANSPARENCY.reasonEn) {
+      detailEl.textContent = transparencyCopy(TRANSPARENCY.reasonZh, TRANSPARENCY.reasonEn);
+    } else {
+      detailEl.textContent = transparencyCopy(
+        '需要 JavaScript 与 WebCrypto 才能核验 Sigstore bundle。',
+        'JavaScript and WebCrypto are required to verify the Sigstore bundle.'
+      );
+    }
+  }
+};
+
+function failTransparency(reasonZh, reasonEn) {
+  TRANSPARENCY.state = 'fail';
+  TRANSPARENCY.reasonZh = reasonZh || '';
+  TRANSPARENCY.reasonEn = reasonEn || reasonZh || '';
+  window.renderTransparencyStatus();
+}
+
+function xhrGet(url, binary, timeoutMs, cb) {
+  var xhr = new XMLHttpRequest();
+  try {
+    xhr.open('GET', url, true);
+  } catch (openErr) {
+    cb('open-failed');
+    return;
+  }
+  xhr.timeout = timeoutMs || 30000;
+  if (binary && 'responseType' in xhr) {
+    try { xhr.responseType = 'arraybuffer'; } catch (rtErr) {}
+  }
+  xhr.onload = function() {
+    if (xhr.status >= 200 && xhr.status < 300) {
+      cb(null, binary ? xhr.response : xhr.responseText);
+    } else if (xhr.status === 404) {
+      cb('not-found');
+    } else {
+      cb('http-' + xhr.status);
+    }
+  };
+  xhr.onerror = function() { cb('network'); };
+  xhr.ontimeout = function() { cb('timeout'); };
+  xhr.send(null);
+}
+
+function getArrayBuffer(url) {
+  return new Promise(function(resolve, reject) {
+    xhrGet(url, true, 60000, function(err, buffer) {
+      if (err) { reject(new Error(err)); } else { resolve(buffer); }
+    });
+  });
+}
+
+function sha256HexOfBuffer(buffer, cb) {
+  if (!window.crypto || !window.crypto.subtle || !window.crypto.subtle.digest) {
+    cb('no-webcrypto');
+    return;
+  }
+  window.crypto.subtle.digest('SHA-256', buffer).then(function(digest) {
+    var bytes = new Uint8Array(digest);
+    var hex = '';
+    var i;
+    for (i = 0; i < bytes.length; i++) {
+      hex += ('0' + bytes[i].toString(16)).slice(-2);
+    }
+    cb(null, hex);
+  }, function() {
+    cb('digest-failed');
+  });
+}
+
+function utf8Decode(buffer) {
+  if (window.TextDecoder) {
+    return new window.TextDecoder('utf-8').decode(new Uint8Array(buffer));
+  }
+  var bytes = new Uint8Array(buffer);
+  var binary = '';
+  var i;
+  for (i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + 8192, bytes.length)));
+  }
+  try {
+    return decodeURIComponent(escape(binary));
+  } catch (decodeErr) {
+    return binary;
+  }
+}
+
+function findEvidenceArtifact(evidence, path) {
+  var artifacts = evidence && evidence.artifacts ? evidence.artifacts : [];
+  var i;
+  for (i = 0; i < artifacts.length; i++) {
+    if (artifacts[i] && artifacts[i].path === path) { return artifacts[i]; }
+  }
+  return null;
+}
+
+function verifyLocalArtifacts(evidence, cb) {
+  var artifacts = evidence && evidence.artifacts ? evidence.artifacts : [];
+  var targets = [];
+  var i;
+  for (i = 0; i < artifacts.length; i++) {
+    var item = artifacts[i];
+    if (!item || !item.path) { continue; }
+    if (item.path.indexOf('certs/all/') === 0 ||
+        item.path === 'certs/index.json' ||
+        item.path === 'certs/index.js' ||
+        item.path === 'certs/catalog.xml' ||
+        item.path === 'certs/catalog.xsl' ||
+        item.path === 'index.html' ||
+        item.path === 'assets/ios6-settings.js' ||
+        item.path === 'assets/ios6-lang.js' ||
+        item.path === 'assets/ios6-legacy-polyfills.js' ||
+        item.path === 'assets/ios6-settings.css' ||
+        item.path === 'assets/vendor/sigstore-verify.min.js' ||
+        item.path === 'assets/transparency-ok.svg' ||
+        item.path === 'assets/transparency-fail.svg' ||
+        item.path === 'assets/transparency-checking.svg') {
+      targets.push(item);
+    }
+  }
+  if (!targets.length) {
+    cb({ zh: '证据中没有可核验的产物。', en: 'The evidence contains no verifiable artifacts.' });
+    return;
+  }
+
+  var index = 0;
+  var checked = 0;
+  function next() {
+    if (index >= targets.length) {
+      cb(null, checked);
+      return;
+    }
+    var target = targets[index++];
+    xhrGet(target.path, true, 30000, function(err, buffer) {
+      if (err) {
+        cb({
+          zh: '无法读取本地产物 ' + target.path + '（' + err + '）。',
+          en: 'Cannot read local artifact ' + target.path + ' (' + err + ').'
+        });
+        return;
+      }
+      sha256HexOfBuffer(buffer, function(hashErr, hex) {
+        if (hashErr) {
+          cb({
+            zh: '本页无法计算 SHA-256（' + hashErr + '）。',
+            en: 'This page cannot compute SHA-256 (' + hashErr + ').'
+          });
+          return;
+        }
+        if (hex !== target.sha256) {
+          cb({
+            zh: '本地产物与证据不一致：' + target.path + '。',
+            en: 'A local artifact does not match the evidence: ' + target.path + '.'
+          });
+          return;
+        }
+        checked++;
+        next();
+      });
+    });
+  }
+  next();
+}
+
+function verifyLocalArtifactsPromise(evidence) {
+  return new Promise(function(resolve, reject) {
+    verifyLocalArtifacts(evidence, function(err, checked) {
+      if (err) { reject({ bilingual: err }); } else { resolve(checked); }
+    });
+  });
+}
+
+function setAttestationLink(id, url) {
+  if (!url) { return false; }
+  var prefix = 'https://github.com/' + TRANSPARENCY_REPO + '/attestations/';
+  if (url.indexOf(prefix) !== 0) { return false; }
+  if (!/[0-9]+\/download$/.test(url)) { return false; }
+  var link = document.getElementById(id);
+  if (link) { link.href = url; }
+  return true;
+}
+
+function initAttestationLinks() {
+  if (!window.XMLHttpRequest) { return; }
+  xhrGet('certs/provenance/attestation-url.txt', false, 15000, function(err, text) {
+    if (!err) {
+      setAttestationLink('attestationLink', (text || '').replace(/^\s+|\s+$/g, ''));
+    }
+  });
+}
+
+function loadSigstoreVerifier(cb) {
+  if (window.SigstoreVerifier && window.SigstoreTrustedRootProvider) { cb(null); return; }
+  var script = document.createElement('script');
+  script.src = 'assets/vendor/sigstore-verify.min.js';
+  script.onload = function() {
+    if (window.SigstoreVerifier && window.SigstoreTrustedRootProvider) {
+      cb(null);
+    } else {
+      cb('missing-export');
+    }
+  };
+  script.onerror = function() { cb('script-load-failed'); };
+  (document.body || document.documentElement).appendChild(script);
+}
+
+function verifyArtifactWithIdentity(verifier, bundle, bytes, index) {
+  index = index || 0;
+  return verifier
+    .verifyArtifact(TRANSPARENCY_IDENTITIES[index], TRANSPARENCY_ISSUER, bundle, bytes, false)
+    .catch(function(err) {
+      if (index + 1 < TRANSPARENCY_IDENTITIES.length) {
+        return verifyArtifactWithIdentity(verifier, bundle, bytes, index + 1);
+      }
+      throw err;
+    });
+}
+
+function startTransparencyCheck() {
+  if (!document.getElementById('transparencyStatus')) { return; }
+  TRANSPARENCY.state = 'checking';
+  window.renderTransparencyStatus();
+
+  if (!window.fetch || !window.Promise || !window.crypto || !window.crypto.subtle ||
+      !window.Uint8Array || !window.BigInt || !window.XMLHttpRequest) {
+    failTransparency(
+      '当前浏览器缺少 WebCrypto、fetch、BigInt 或 Promise，无法验证 Sigstore bundle。',
+      'This browser lacks WebCrypto, fetch, BigInt, or Promise, so the Sigstore bundle cannot be verified.'
+    );
+    return;
+  }
+
+  loadSigstoreVerifier(function(loadErr) {
+    if (loadErr) {
+      failTransparency(
+        'Sigstore 验证器加载失败（' + loadErr + '）。',
+        'Failed to load the Sigstore verifier (' + loadErr + ').'
+      );
+      return;
+    }
+
+    var verifier = new window.SigstoreVerifier();
+    var rootProvider;
+
+    fetch(TRANSPARENCY_TUF_ROOT, { cache: 'no-store', mode: 'cors' })
+      .then(function(response) {
+        if (!response.ok) { throw new Error('TUF root HTTP ' + response.status); }
+        return response.text();
+      })
+      .then(function(rootText) {
+        rootProvider = new window.SigstoreTrustedRootProvider({ initialRoot: rootText });
+        return verifier.loadSigstoreRootWithTUF(rootProvider);
+      })
+      .then(function() {
+        return Promise.all([
+          getArrayBuffer('certs/provenance/evidence.json'),
+          getArrayBuffer('certs/provenance/attestation/build.json')
+        ]);
+      })
+      .then(function(buffers) {
+        var evidenceBuffer = buffers[0];
+        var bundleBuffer = buffers[1];
+        var evidence;
+        var bundle;
+        try {
+          evidence = JSON.parse(utf8Decode(evidenceBuffer));
+          bundle = JSON.parse(utf8Decode(bundleBuffer));
+        } catch (jsonErr) {
+          throw new Error('evidence or attestation bundle is not valid JSON');
+        }
+        if (!evidence || evidence.schema !== 'cacert-sync.transparency/v1') {
+          throw new Error('unsupported evidence schema');
+        }
+        if (!bundle || !bundle.dsseEnvelope || !bundle.dsseEnvelope.signatures ||
+            !bundle.dsseEnvelope.signatures.length || !bundle.verificationMaterial) {
+          throw new Error('attestation bundle lacks a DSSE signature or verification material');
+        }
+        if (!evidence.build || !evidence.build.run_url || evidence.build.environment !== 'github-actions') {
+          throw new Error('evidence was not produced by GitHub Actions');
+        }
+        var pemArtifact = findEvidenceArtifact(evidence, 'certs/all/cacerts.pem');
+        if (!pemArtifact) {
+          throw new Error('evidence has no cacerts.pem digest');
+        }
+
+        return verifyArtifactWithIdentity(
+          verifier,
+          bundle,
+          new Uint8Array(evidenceBuffer)
+        )
+          .then(function() {
+            return getArrayBuffer('certs/all/cacerts.pem');
+          })
+          .then(function(pemBuffer) {
+            return verifyArtifactWithIdentity(
+              verifier,
+              bundle,
+              new Uint8Array(pemBuffer)
+            );
+          })
+          .then(function() {
+            return verifyLocalArtifactsPromise(evidence);
+          })
+          .then(function(checked) {
+            return { evidence: evidence, checked: checked };
+          });
+      })
+      .then(function(result) {
+        TRANSPARENCY.sourceCommit = String(
+          (result.evidence.build && result.evidence.build.source_commit) || ''
+        ).substring(0, 12);
+        TRANSPARENCY.checked = result.checked;
+        TRANSPARENCY.state = 'ok';
+        TRANSPARENCY.reasonZh = '';
+        TRANSPARENCY.reasonEn = '';
+        window.renderTransparencyStatus();
+      })
+      .catch(function(err) {
+        if (err && err.bilingual) {
+          failTransparency(err.bilingual.zh, err.bilingual.en);
+          return;
+        }
+        var message = String(err && err.message ? err.message : err);
+        failTransparency(
+          'Sigstore 核验失败：' + message,
+          'Sigstore verification failed: ' + message
+        );
+      });
+  });
+}
+
+
 (function() {
   if (document.body) {
     document.body.className = document.body.className.replace(/\bno-js\b/, '') + ' js-enabled';
@@ -1263,4 +1652,6 @@ window.rerenderActiveResults = function() {
 
   updateDownloadButtons();
   try { updateRoundedCorners(); } catch (err) {}
+  initAttestationLinks();
+  startTransparencyCheck();
 })();

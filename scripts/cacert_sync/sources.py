@@ -16,6 +16,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 import requests
 
 from .models import CertificateIdentity, SourceResult
+from .provenance import EVIDENCE, describe_tls_peer, sha256_hex, utc_now_iso
 
 logger = logging.getLogger("ca-cert-sync")
 
@@ -32,14 +33,34 @@ def http_get_bytes(
     timeout: int = 30,
     max_bytes: int = 20_000_000,
     retries: int = 2,
+    record_evidence: bool = True,
 ) -> bytes:
-    """Fetch URL over HTTP(S) with strict status, size, and retry bounds."""
+    """Fetch URL over HTTP(S) with strict status, size, and retry bounds.
+
+    Every successful fetch is appended to the build evidence log together with
+    its SHA-256, size, response headers, and the verified TLS peer.  Failed
+    attempts are recorded too, so a later fallback is visible in the evidence.
+    """
     last_err: Optional[Exception] = None
     headers = {"User-Agent": DEFAULT_USER_AGENT}
     for attempt in range(retries + 1):
+        fetched_at = utc_now_iso()
         try:
             with requests.get(url, headers=headers, timeout=timeout, stream=True) as resp:
                 resp.raise_for_status()
+                raw = getattr(resp, "raw", None)
+                connection = getattr(raw, "_connection", None) or getattr(raw, "connection", None)
+                sock = getattr(connection, "sock", None)
+                tls = (
+                    describe_tls_peer(sock, connection)
+                    if url.lower().startswith("https://")
+                    else None
+                )
+                response_headers = {
+                    key.lower(): value
+                    for key, value in resp.headers.items()
+                    if key.lower() in {"content-type", "content-length", "etag", "last-modified", "server"}
+                }
                 chunks: List[bytes] = []
                 total = 0
                 for chunk in resp.iter_content(chunk_size=65536):
@@ -49,9 +70,28 @@ def http_get_bytes(
                     if total > max_bytes:
                         raise ValueError(f"Response exceeded max_bytes ({max_bytes}) for {url}")
                     chunks.append(chunk)
-                return b"".join(chunks)
+                body = b"".join(chunks)
+                if record_evidence:
+                    EVIDENCE.record_fetch(
+                        {
+                            "url": url,
+                            "fetched_at": fetched_at,
+                            "attempt": attempt + 1,
+                            "ok": True,
+                            "http_status": resp.status_code,
+                            "http_version": getattr(raw, "version", None),
+                            "bytes": len(body),
+                            "sha256": sha256_hex(body),
+                            "headers": response_headers,
+                            "tls": tls,
+                            "transport": "https" if url.lower().startswith("https://") else "http",
+                        }
+                    )
+                return body
         except Exception as exc:
             last_err = exc
+            if record_evidence:
+                EVIDENCE.record_failure(url, attempt + 1, f"{type(exc).__name__}: {exc}", fetched_at)
             if attempt < retries:
                 time.sleep(1.5 * (attempt + 1))
     raise RuntimeError(f"Failed to fetch {url}: {last_err}") from last_err
@@ -361,6 +401,8 @@ def fetch_mozilla_certdata(
                 ok=True,
                 metadata={
                     "url": url,
+                    "raw_sha256": sha256_hex(raw),
+                    "raw_bytes": len(raw),
                     "distrusted_sha256": distrusted,
                     "purposes_by_sha256": purposes_by_sha256,
                 },
@@ -509,7 +551,15 @@ def fetch_chrome_root_store(
                 source="chrome_root_store",
                 certs=trusted,
                 ok=True,
-                metadata={"url": tp_url, "distrusted_sha256": distrusted},
+                metadata={
+                    "url": tp_url,
+                    "certs_url": cr_url,
+                    "textproto_sha256": sha256_hex(tp_raw),
+                    "textproto_bytes": len(tp_raw),
+                    "certs_sha256": sha256_hex(cr_raw),
+                    "certs_bytes": len(cr_raw),
+                    "distrusted_sha256": distrusted,
+                },
             )
         except Exception as exc:
             errors.append(f"{tp_url}: {exc}")
@@ -524,7 +574,11 @@ def fetch_chrome_root_store(
 
 def _fetch_verified_windows_crt(cert_cdn_base: str, sha1_hex: str) -> Optional[CertificateIdentity]:
     url = f"{cert_cdn_base.rstrip('/')}/{sha1_hex.upper()}.crt"
-    der_bytes = http_get_bytes(url, timeout=20, max_bytes=1_000_000, retries=1)
+    # One CTL can reference hundreds of certificates; record the CTL signature
+    # and a combined digest instead of hundreds of near-identical entries.
+    der_bytes = http_get_bytes(
+        url, timeout=20, max_bytes=1_000_000, retries=1, record_evidence=False
+    )
     actual_sha1 = hashlib.sha1(der_bytes).hexdigest().lower()
     if actual_sha1 != sha1_hex.lower():
         raise ValueError(
@@ -538,13 +592,18 @@ def fetch_windows_authroot_certs(
     cert_cdn_base: str,
     known_certs_by_sha1: Optional[Dict[str, CertificateIdentity]] = None,
     trusted_root_certs: Optional[Sequence[CertificateIdentity]] = None,
+    authroot_cab_bytes: Optional[bytes] = None,
     max_workers: int = 12,
 ) -> SourceResult:
     """Fetch & cryptographically verify Windows authrootstl.cab, then download incremental .crt files."""
     from .revocation import parse_windows_stl_hashes, verify_and_extract_cab_stl
 
     try:
-        cab_bytes = http_get_bytes(authroot_url, timeout=30, max_bytes=10_000_000)
+        cab_bytes = (
+            authroot_cab_bytes
+            if authroot_cab_bytes is not None
+            else http_get_bytes(authroot_url, timeout=30, max_bytes=10_000_000)
+        )
         stl_bytes = verify_and_extract_cab_stl(
             cab_bytes, trusted_root_certs=trusted_root_certs
         )
@@ -584,8 +643,12 @@ def fetch_windows_authroot_certs(
             ok=True,
             metadata={
                 "url": authroot_url,
-                "authroot_cab_bytes": cab_bytes,
+                "authroot_cab_sha256": sha256_hex(cab_bytes),
+                "authroot_cab_bytes": len(cab_bytes),
                 "stl_hash_count": len(win_sha1),
+                "stl_sha1_digest": hashlib.sha256(
+                    "\n".join(sorted(win_sha1)).encode("ascii")
+                ).hexdigest(),
                 "cdn_fetched": len(missing_hashes) - fetch_errors,
                 "cdn_errors": fetch_errors,
             },
@@ -644,7 +707,11 @@ def fetch_apple_root_store(tarball_url: str) -> SourceResult:
             source="apple_root_store",
             certs=certs,
             ok=True,
-            metadata={"url": tarball_url},
+            metadata={
+                "url": tarball_url,
+                "tarball_sha256": sha256_hex(tar_bytes),
+                "tarball_bytes": len(tar_bytes),
+            },
         )
     except Exception as exc:
         return SourceResult(

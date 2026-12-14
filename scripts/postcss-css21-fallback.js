@@ -8,6 +8,7 @@
 
 const CSS3_ONLY_PROPS = new Set([
   'border-radius',
+  'border-image',
   'border-top-left-radius',
   'border-top-right-radius',
   'border-bottom-left-radius',

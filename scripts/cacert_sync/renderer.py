@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Dict, Iterable, List, Sequence, Tuple
 
+from lxml import etree
+
 from .models import CertificateIdentity
 
 
@@ -176,7 +178,8 @@ class PageRenderer:
             )
 
             # Note: <a> only contains inline <span> and <img> elements for strict HTML 4.01 Transitional.
-            # Detail cards are lazy-rendered in pure ES5 from CACERT_INDEX on click (see certs/catalog.html for no-JS).
+            # Detail cards are lazy-rendered in pure ES5 from CACERT_INDEX on click
+        # (see certs/catalog.xml for the no-JS XSLT catalog).
             cert_list_html.append(
                 f"""        <div class="ios-list-item-container" id="container_{_esc(cert_id)}">
           <a href="{_esc(cert_file_rel)}" class="ios-list-item-link" onclick="return handleItemClick(event, '{_esc(cert_id)}')">
@@ -192,7 +195,7 @@ class PageRenderer:
         </div>"""
             )
 
-        connect_origins = ["'self'"]
+        connect_origins = ["'self'", "https://tuf-repo-cdn.sigstore.dev"]
         for api in self._direct_apis:
             if api["origin"] not in connect_origins:
                 connect_origins.append(api["origin"])
@@ -229,29 +232,62 @@ class PageRenderer:
             encoding="utf-8",
         )
 
-        # Render static HTML 4.01 catalog for no-JS / text browsers (w3m, lynx).
-        catalog_rows = []
-        for rec in index_records:
-            crt_name = _esc(rec["fileName"])
-            catalog_rows.append(
-                f'<tr><td><a href="{crt_name}">{_esc(rec["name"])}</a></td>'
-                f'<td>{_esc(rec["issuer"])}</td>'
-                f'<td>{_esc(rec["sourcesLabel"])}</td>'
-                f'<td>{_esc(rec["validUntil"])}</td>'
-                f'<td><code>{_esc(_format_fingerprint(str(rec["sha256"])))}</code></td></tr>'
-            )
-        catalog_html = (
-            '<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN" '
-            '"http://www.w3.org/TR/html4/loose.dtd">\n'
-            '<html>\n<head>\n'
-            '<meta http-equiv="Content-Type" content="text/html; charset=utf-8">\n'
-            '<title>CACert-Sync 静态证书目录</title>\n'
-            '</head>\n<body>\n'
-            f'<h1>CACert-Sync 可信根证书静态目录（共 {len(index_records)} 个，更新于 {_esc(current_date)}）</h1>\n'
-            '<p><a href="../index.html">返回主页</a></p>\n'
-            '<table border="1" cellpadding="4" cellspacing="0">\n'
-            '<tr><th>证书名称</th><th>颁发者</th><th>权威来源</th><th>有效期至</th><th>SHA-256 指纹</th></tr>\n'
-            + "\n".join(catalog_rows)
-            + "\n</table>\n</body>\n</html>\n"
+        # Render the static catalog as XML with an XSLT stylesheet. Clients with
+        # native XSLT or the vendored polyfill transform catalog.xsl themselves.
+        catalog_root = etree.Element(
+            "catalog",
+            generated=current_date,
+            count=str(len(index_records)),
         )
-        (output_json_path.parent / "catalog.html").write_text(catalog_html, encoding="utf-8")
+        for rec in index_records:
+            cert_el = etree.SubElement(catalog_root, "certificate", id=rec["id"])
+            for tag, value in (
+                ("name", rec["name"]),
+                ("issuer", rec["issuer"]),
+                ("sources", rec["sourcesLabel"]),
+                ("validUntil", rec["validUntil"]),
+                ("file", rec["fileName"]),
+                ("sha1", rec["sha1"]),
+                ("sha256", rec["sha256"]),
+                ("spkiSha256", rec["spkiSha256"]),
+            ):
+                child = etree.SubElement(cert_el, tag)
+                child.text = str(value)
+
+        # Chrome 158 (2026-11-17) removed native XSLT. Browsers that still have
+        # native XSLT transform the document before scripts run; browsers that
+        # do not get a WASM libxslt from this XHTML-namespaced script, which
+        # applies the same catalog.xsl processing instruction.
+        polyfill_script = etree.Element(
+            "{http://www.w3.org/1999/xhtml}script",
+            nsmap={None: "http://www.w3.org/1999/xhtml"},
+        )
+        polyfill_script.set("src", "../assets/vendor/xslt-polyfill.min.js")
+        polyfill_script.text = " "
+        catalog_root.insert(0, polyfill_script)
+
+        catalog_tree = etree.ElementTree(catalog_root)
+        catalog_body = etree.tostring(
+            catalog_root,
+            xml_declaration=True,
+            encoding="utf-8",
+            pretty_print=True,
+        )
+        stylesheet_pi = b'<?xml-stylesheet type="text/xsl" href="catalog.xsl"?>\n'
+        declaration_end = catalog_body.find(b"\n")
+        if declaration_end == -1:
+            catalog_xml = stylesheet_pi + catalog_body
+        else:
+            catalog_xml = (
+                catalog_body[: declaration_end + 1]
+                + stylesheet_pi
+                + catalog_body[declaration_end + 1 :]
+            )
+
+        catalog_dir = output_json_path.parent
+        catalog_xml_path = catalog_dir / "catalog.xml"
+        catalog_xsl_path = catalog_dir / "catalog.xsl"
+        catalog_xml_path.write_bytes(catalog_xml)
+
+        xsl_source = self._template_path.parent / "catalog.xsl"
+        catalog_xsl_path.write_bytes(xsl_source.read_bytes())

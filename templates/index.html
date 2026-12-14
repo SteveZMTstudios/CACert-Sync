@@ -32,36 +32,117 @@
       <div class="ios-group-header" id="statusHeader">状态</div>
       <div class="ios-group rounded">
         <div class="ios-cell info-cell">
-          <span class="ios-cell-icon"><img src="templates/assets/timedate@32x32.png" alt="更新信息" width="22" height="22"></span>
+          <span class="ios-cell-icon"><img src="templates/assets/status-update.svg" alt="" width="22" height="22"></span>
           <span class="ios-cell-main" id="lastUpdatedCell">最后更新日期：{{LAST_UPDATED}}</span><br>
           <span class="ios-cell-main" id="certCountCell">当前包含 {{CERTIFICATE_COUNT}} 个证书</span>
+        </div>
+        <div class="ios-cell info-cell" id="transparencyCell">
+          <span class="ios-cell-icon"><img id="transparencyIcon" src="templates/assets/transparency-fail.svg" alt="" width="22" height="22"></span>
+          <span class="ios-cell-main" id="transparencyStatus">当前状态无法核验。</span><br>
+          <span class="ios-cell-main" id="transparencyDetail">需要 JavaScript 与 WebCrypto 才能核验 Sigstore bundle。</span><br>
+          <span class="ios-cell-main" id="transparencyLinks">
+            <a href="https://github.com/stevezmtstudios/CACert-Sync/attestations" id="attestationLink" target="_blank">GitHub Attestation bundle 下载</a><br>
+            <a href="certs/provenance/evidence.json" id="evidenceLink">构建证据 evidence.json</a><br>
+            <a href="certs/provenance/library.sha256" id="libraryLink">逐证书摘要 library.sha256</a><br>
+            <a href="https://github.com/stevezmtstudios/CACert-Sync/actions" id="runLink" target="_blank">工作流运行记录</a>
+          </span>
         </div>
       </div>
 
       <noscript>
         <div class="ios-group-header">提示</div>
         <div class="ios-group rounded">
-          <div class="ios-cell warning-cell">当前环境未启用 JavaScript：证书链检测将通过标准表单提交到服务端接口；列表中的条目可直接点击下载 .crt 证书，或访问 <a href="certs/catalog.html">完整静态证书详情目录</a>。</div>
+          <div class="ios-cell warning-cell">当前环境未启用 JavaScript：证书链检测将通过标准表单提交到服务端接口；列表中的条目可直接点击下载 .crt 证书，或访问 <a href="certs/catalog.xml">完整静态证书详情目录</a>。</div>
         </div>
       </noscript>
 
       <div class="ios-group-header" id="downloadHeader">证书聚合下载</div>
       <div class="ios-group rounded">
-        <div class="ios-cell">
-          <span class="ios-cell-main" id="packLabel">聚合证书包：</span>
-          <a href="certs/all/cacerts.pem" class="download-link"><span class="ios-btn" id="btnDownloadPem">下载 PEM</span></a>
-          <a href="certs/all/cacerts.crt" class="download-link"><span class="ios-btn" id="btnDownloadCrt">下载 CRT</span></a>
-          <a href="certs/all/cacerts.p12" class="download-link"><span class="ios-btn" id="btnDownloadP12">下载 P12</span></a>
-          <a href="certs/all/cacert.der" class="download-link"><span class="ios-btn" id="btnDownloadDer">下载 DER</span></a>
-          <a href="certs/all/cacerts.mobileconfig" class="download-link"><span class="ios-btn" id="btnDownloadMobileconfig">下载 Mobileconfig</span></a>
-        </div>
-        <div class="ios-cell">
-          <span class="ios-cell-main" id="winLabel">Windows 受信任根列表：</span>
-          <a href="certs/all/authrootstl.cab" class="download-link"><span class="ios-btn" id="btnDownloadWin">下载 authrootstl.cab</span></a>
-        </div>
-        <div class="ios-cell">
-          <span class="ios-cell-main" id="mozLabel">Mozilla 受信任根列表：</span>
-          <a href="https://curl.se/ca/cacert.pem" class="download-link"><span class="ios-btn" id="btnDownloadMoz">下载 Mozilla CA 证书（PEM）</span></a>
+        <div class="ios-list-container">
+          <div class="ios-list-item-container">
+            <a class="ios-list-item-link" href="certs/all/cacerts.pem">
+              <span class="ios-list-item">
+                <img class="ios-list-item-icon" src="assets/download@32x32.png" width="30" height="30" alt="">
+                <span class="ios-list-item-text">
+                  <span class="ios-list-item-title" id="btnDownloadPem">下载 PEM</span>
+                  <span class="ios-list-item-subtitle">cacerts.pem</span>
+                </span>
+                <span class="ios-list-arrow"></span>
+              </span>
+            </a>
+          </div>
+          <div class="ios-list-item-container">
+            <a class="ios-list-item-link" href="certs/all/cacerts.crt">
+              <span class="ios-list-item">
+                <img class="ios-list-item-icon" src="assets/download@32x32.png" width="30" height="30" alt="">
+                <span class="ios-list-item-text">
+                  <span class="ios-list-item-title" id="btnDownloadCrt">下载 CRT</span>
+                  <span class="ios-list-item-subtitle">cacerts.crt</span>
+                </span>
+                <span class="ios-list-arrow"></span>
+              </span>
+            </a>
+          </div>
+          <div class="ios-list-item-container">
+            <a class="ios-list-item-link" href="certs/all/cacerts.p12">
+              <span class="ios-list-item">
+                <img class="ios-list-item-icon" src="assets/download@32x32.png" width="30" height="30" alt="">
+                <span class="ios-list-item-text">
+                  <span class="ios-list-item-title" id="btnDownloadP12">下载 P12</span>
+                  <span class="ios-list-item-subtitle">cacerts.p12</span>
+                </span>
+                <span class="ios-list-arrow"></span>
+              </span>
+            </a>
+          </div>
+          <div class="ios-list-item-container">
+            <a class="ios-list-item-link" href="certs/all/cacert.der">
+              <span class="ios-list-item">
+                <img class="ios-list-item-icon" src="assets/download@32x32.png" width="30" height="30" alt="">
+                <span class="ios-list-item-text">
+                  <span class="ios-list-item-title" id="btnDownloadDer">下载 DER</span>
+                  <span class="ios-list-item-subtitle">cacert.der</span>
+                </span>
+                <span class="ios-list-arrow"></span>
+              </span>
+            </a>
+          </div>
+          <div class="ios-list-item-container">
+            <a class="ios-list-item-link" href="certs/all/cacerts.mobileconfig">
+              <span class="ios-list-item">
+                <img class="ios-list-item-icon" src="assets/download@32x32.png" width="30" height="30" alt="">
+                <span class="ios-list-item-text">
+                  <span class="ios-list-item-title" id="btnDownloadMobileconfig">下载 Mobileconfig</span>
+                  <span class="ios-list-item-subtitle">cacerts.mobileconfig</span>
+                </span>
+                <span class="ios-list-arrow"></span>
+              </span>
+            </a>
+          </div>
+          <div class="ios-list-item-container">
+            <a class="ios-list-item-link" href="certs/all/authrootstl.cab">
+              <span class="ios-list-item">
+                <img class="ios-list-item-icon" src="assets/download@32x32.png" width="30" height="30" alt="">
+                <span class="ios-list-item-text">
+                  <span class="ios-list-item-title" id="btnDownloadWin">下载 authrootstl.cab</span>
+                  <span class="ios-list-item-subtitle">authrootstl.cab</span>
+                </span>
+                <span class="ios-list-arrow"></span>
+              </span>
+            </a>
+          </div>
+          <div class="ios-list-item-container">
+            <a class="ios-list-item-link" href="https://curl.se/ca/cacert.pem">
+              <span class="ios-list-item">
+                <img class="ios-list-item-icon" src="assets/download@32x32.png" width="30" height="30" alt="">
+                <span class="ios-list-item-text">
+                  <span class="ios-list-item-title" id="btnDownloadMoz">下载 Mozilla CA 证书（PEM）</span>
+                  <span class="ios-list-item-subtitle">curl.se/ca/cacert.pem</span>
+                </span>
+                <span class="ios-list-arrow"></span>
+              </span>
+            </a>
+          </div>
         </div>
       </div>
 
@@ -80,10 +161,9 @@
         <div class="ios-cell" id="chainResults" style="display:none;"></div>
       </div>
 
-      <div class="ios-group-header" id="searchHeader">搜索证书</div>
-      <div class="ios-group rounded">
+      <div class="ios-group-header js-only" id="searchHeader">搜索证书</div>
+      <div class="ios-group rounded js-only" id="searchGroup">
         <div class="ios-cell control-cell">
-          <label for="searchInput" id="searchInputLabel" style="display:none;">搜索证书</label>
           <input type="text" id="searchInput" class="ios-input search-input-full" value="" onkeyup="searchTable()">
         </div>
       </div>
@@ -96,8 +176,8 @@
       </div>
 
       <div class="ios-footer rounded" id="pageFooter">
-        该项目仅收集和存储来自网络上公开的CA证书，不对其即时性和真实性做出保证。<br>
-        导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br>
+        该项目收集和存储来自网络上公开的CA证书，由相关权威来源做出保证。<br>
+        导入未知来源的CA证书或使证书列表过期可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br>
         页面设计版权所有 &copy; <span id="copyright-year">2026</span> SteveZMT
       </div>
 

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="22" height="60" viewBox="0 0 11 30" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#89abec"/>
+      <stop offset="48%" stop-color="#5180dc"/>
+      <stop offset="100%" stop-color="#2764dd"/>
+    </linearGradient>
+    <linearGradient id="bd" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#364259"/>
+      <stop offset="30%" stop-color="#48608f"/>
+      <stop offset="70%" stop-color="#284c96"/>
+      <stop offset="100%" stop-color="#1e4ea8"/>
+    </linearGradient>
+    <filter id="sh" x="-30%" y="-20%" width="160%" height="140%">
+      <feGaussianBlur stdDeviation="0.55"/>
+    </filter>
+    <clipPath id="cp">
+      <rect x="0.5" y="0.5" width="10" height="28" rx="4.5" ry="4.5"/>
+    </clipPath>
+  </defs>
+  <rect x="0.5" y="1.25" width="10" height="28" rx="4.5" ry="4.5" fill="none" stroke="#ffffff" stroke-opacity="0.30" stroke-width="0.65"/>
+  <g clip-path="url(#cp)">
+    <rect x="0" y="0" width="11" height="29" fill="url(#bg)"/>
+    <rect x="0.5" y="1.25" width="10" height="28" rx="4.5" ry="4.5" fill="none" stroke="#10254a" stroke-opacity="0.34" stroke-width="0.85" filter="url(#sh)"/>
+  </g>
+  <rect x="0.5" y="0.5" width="10" height="28" rx="4.5" ry="4.5" fill="none" stroke="url(#bd)" stroke-width="0.65"/>
+</svg>

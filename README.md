@@ -1,10 +1,10 @@
 # CA证书同步
 
-定期从权威根证书库收集 CA 根证书，并将它们保存在标准格式中。通过 GitHub Actions 自动化运行（每半年自动更迭，应急吊销由人工手动触发），确保证书库保持可信与更新。访问 [ca-update.stevezmt.top](https://ca-update.stevezmt.top) 查看并下载 CA 证书。
+定期从权威根证书库收集 CA 根证书，并将它们保存在标准格式中。通过 GitHub Actions 自动化运行（同步后把定时任务改到首个证书过期时间；若该时间超过 4 个月，则改为 3 个月后；degraded 时 6 小时后重试一次，仍失败则创建 Issue 并恢复该过期时间表）。访问 [ca-update.stevezmt.top](https://ca-update.stevezmt.top) 查看并下载 CA 证书。
 
 > [!CAUTION]
-> 该项目仅收集和存储来自网络上公开的CA证书，不对其即时性和真实性做出保证。  
-> 导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。  
+> 该项目收集和存储来自网络上公开的CA证书，由相关权威来源对其有效性做出保证。  
+> 导入未知来源的CA证书或使证书列表过期可能会使您的设备陷入风险，包括但不限于网络流量被监视等。 
 
 ## 功能
 
@@ -13,9 +13,9 @@
   - Chrome Root Store (`trust_anchors`)
   - Microsoft Windows Trusted Root (`authrootstl.cab` PKCS#7 验签 + 官方 CDN SHA-1 逐张哈希校验)
   - Apple Root Store (`apple-oss-distributions/security_certificates`)
-  - 多维活跃吊销一票否决：Mozilla OneCRL、CCADB `AllCertificateRecordsCSVFormatv4`（四方联合吊销/不信任状态）、CCADB Removed、Windows Disallowed STL（PKCS#7 签名锚定至固定 Microsoft Root CA）、`revoked-overrides.txt`
+  - 吊销一票否决：Mozilla OneCRL、CCADB `AllCertificateRecordsCSVFormatv4`（四方联合吊销/不信任状态）、CCADB Removed、Windows Disallowed STL（PKCS#7 签名锚定至固定 Microsoft Root CA）、`revoked-overrides.txt`
 - 自动生成聚合证书包（PEM / CRT / P12 / DER / Apple `.mobileconfig` 描述文件 / 已验签 `authrootstl.cab`）与 `certs/index.json`
-- 提供严格 HTML 4.01 Transitional 页面（经 PostCSS 产出 CSS3 渐进增强与 IE < 9 纯 CSS 2.1 样式），支持本地 PEM/指纹匹配、证书链根证书自动补全与 Worker 检测
+- 提供严格 HTML 4.01 Transitional 页面，支持本地 PEM/指纹匹配、证书链根证书自动补全与 Worker 检测
 - 自动创建GitHub Releases归档
 - 通过GitHub Pages提供在线访问
 

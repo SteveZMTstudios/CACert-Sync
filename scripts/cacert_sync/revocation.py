@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import csv
+import datetime
 import hashlib
 import io
 import json
@@ -15,12 +16,12 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from asn1crypto import cms, core
 from asn1crypto.parser import parse as asn1_parse
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509.oid import NameOID
 
@@ -95,10 +96,30 @@ def _verify_cert_sig(cert: x509.Certificate, issuer_cert: x509.Certificate) -> N
         raise ValueError(f"Unsupported issuer public key type: {type(pub).__name__}")
 
 
+def _cert_time_utc(cert: x509.Certificate, attr: str) -> str:
+    value = getattr(cert, f"{attr}_utc", None)
+    if value is None:
+        value = getattr(cert, attr)
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    return value.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _describe_x509(cert: x509.Certificate) -> Dict[str, Any]:
+    return {
+        "subject": cert.subject.rfc4514_string(),
+        "issuer": cert.issuer.rfc4514_string(),
+        "serial": format(cert.serial_number, "x").lower(),
+        "not_before": _cert_time_utc(cert, "not_valid_before"),
+        "not_after": _cert_time_utc(cert, "not_valid_after"),
+        "sha256": hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest(),
+    }
+
+
 def _verify_pkcs7_signature(
     stl_bytes: bytes,
     trusted_root_certs: Optional[Sequence[CertificateIdentity]] = None,
-) -> None:
+) -> Dict[str, Any]:
     """Cryptographically verify PKCS#7 SignedData message_digest, signature, and Microsoft signer chain."""
     content_info = cms.ContentInfo.load(stl_bytes)
     if content_info["content_type"].native != "signed_data":
@@ -111,6 +132,16 @@ def _verify_pkcs7_signature(
 
     ec_content = signed_data["encap_content_info"]["content"]
     raw_content = ec_content.contents if hasattr(ec_content, "contents") else bytes(ec_content)
+    details: Dict[str, Any] = {
+        "standard": "PKCS#7 / RFC 5652 SignedData",
+        "signed_content_sha256": hashlib.sha256(raw_content).hexdigest(),
+        "signed_content_bytes": len(raw_content),
+        "message_digest_verified": False,
+        "signature_verified": False,
+        "microsoft_organization_verified": False,
+        "chain_verified": False,
+        "anchor_verified": False,
+    }
 
     certs_x509: List[x509.Certificate] = []
     for c in signed_data["certificates"]:
@@ -127,6 +158,7 @@ def _verify_pkcs7_signature(
     if alg_name not in hash_map:
         raise ValueError(f"Unsupported STL digest algorithm: {alg_name}")
     py_hash, crypto_hash_cls = hash_map[alg_name]
+    details["digest_algorithm"] = alg_name
 
     signed_attrs = si["signed_attrs"]
     msg_digest = None
@@ -136,6 +168,7 @@ def _verify_pkcs7_signature(
             break
     if not isinstance(msg_digest, bytes) or py_hash(raw_content).digest() != msg_digest:
         raise ValueError("STL PKCS#7 message_digest mismatch")
+    details["message_digest_verified"] = True
 
     sid = si["sid"].chosen
     signer_serial = sid["serial_number"].native
@@ -149,6 +182,8 @@ def _verify_pkcs7_signature(
     org_attrs = signer_cert.subject.get_attributes_for_oid(NameOID.ORGANIZATION_NAME)
     if not any(a.value == "Microsoft Corporation" for a in org_attrs):
         raise ValueError(f"Unexpected STL signer organization: {signer_cert.subject.rfc4514_string()}")
+    details["microsoft_organization_verified"] = True
+    details["signer"] = _describe_x509(signer_cert)
 
     # RFC 5652 §5.4: signedAttrs are hashed/signed as EXPLICIT SET OF (tag 0x31)
     sa_der = bytearray(signed_attrs.dump())
@@ -161,8 +196,10 @@ def _verify_pkcs7_signature(
         pub.verify(sig_bytes, bytes(sa_der), ec.ECDSA(crypto_hash_cls()))
     else:
         raise ValueError(f"Unsupported STL signer public key: {type(pub).__name__}")
+    details["signature_verified"] = True
 
     # Verify signer -> intermediate chain within embedded certificates
+    chain: List[Dict[str, Any]] = [_describe_x509(signer_cert)]
     current = signer_cert
     visited = {signer_cert.serial_number}
     while current.issuer != current.subject:
@@ -178,10 +215,16 @@ def _verify_pkcs7_signature(
             break
         _verify_cert_sig(current, parent)
         visited.add(parent.serial_number)
+        chain.append(_describe_x509(parent))
         current = parent
+    details["chain_verified"] = len(chain) >= 1
+    details["chain"] = chain
 
     # Always anchor the top-level certificate to pinned Microsoft Root CA(s)
     ms_roots = _builtin_microsoft_roots()
+    pinned_root_sha256 = {
+        hashlib.sha256(r.public_bytes(serialization.Encoding.DER)).hexdigest() for r in ms_roots
+    }
     if trusted_root_certs:
         for rc in trusted_root_certs:
             if "Microsoft" in rc.full_subject:
@@ -191,13 +234,20 @@ def _verify_pkcs7_signature(
     if root_match is None:
         raise ValueError(f"STL issuer not chained to pinned Microsoft root: {current.issuer.rfc4514_string()}")
     _verify_cert_sig(current, root_match)
+    details["anchor_verified"] = True
+    details["anchor"] = _describe_x509(root_match)
+    details["anchor_pinned_by_cacert_sync"] = (
+        hashlib.sha256(root_match.public_bytes(serialization.Encoding.DER)).hexdigest()
+        in pinned_root_sha256
+    )
+    return details
 
 
-def verify_and_extract_cab_stl(
+def verify_and_extract_cab_stl_details(
     cab_bytes: bytes,
     trusted_root_certs: Optional[Sequence[CertificateIdentity]] = None,
-) -> bytes:
-    """Verify MSCF header, extract .stl from CAB, and cryptographically verify PKCS#7 SignedData."""
+) -> Tuple[bytes, Dict[str, Any]]:
+    """Verify a Windows CAB and return the extracted STL plus signature evidence."""
     if len(cab_bytes) < 32 or cab_bytes[:4] != b"MSCF":
         raise ValueError("Invalid CAB file: missing MSCF magic header")
 
@@ -229,8 +279,23 @@ def verify_and_extract_cab_stl(
             raise ValueError("CAB archive did not contain any .stl file")
 
         stl_bytes = stl_files[0].read_bytes()
-        _verify_pkcs7_signature(stl_bytes, trusted_root_certs=trusted_root_certs)
-        return stl_bytes
+        details = _verify_pkcs7_signature(stl_bytes, trusted_root_certs=trusted_root_certs)
+        details["cab_sha256"] = hashlib.sha256(cab_bytes).hexdigest()
+        details["cab_bytes"] = len(cab_bytes)
+        details["stl_sha256"] = hashlib.sha256(stl_bytes).hexdigest()
+        details["stl_bytes"] = len(stl_bytes)
+        return stl_bytes, details
+
+
+def verify_and_extract_cab_stl(
+    cab_bytes: bytes,
+    trusted_root_certs: Optional[Sequence[CertificateIdentity]] = None,
+) -> bytes:
+    """Verify MSCF header, extract .stl from CAB, and cryptographically verify PKCS#7 SignedData."""
+    stl_bytes, _details = verify_and_extract_cab_stl_details(
+        cab_bytes, trusted_root_certs=trusted_root_certs
+    )
+    return stl_bytes
 
 
 def parse_windows_stl_hashes(stl_bytes: bytes) -> Tuple[Set[str], Set[str], Set[str]]:
@@ -267,6 +332,111 @@ def parse_windows_stl_hashes(stl_bytes: bytes) -> Tuple[Set[str], Set[str], Set[
     return md5_set, sha1_set, sha256_set
 
 
+def _iter_tlv(content: bytes):
+    pos = 0
+    while pos < len(content):
+        cls, method, tag, header, value, trailer = asn1_parse(content[pos:])
+        step = len(header) + len(value) + len(trailer)
+        if step <= 0:
+            break
+        yield cls, method, tag, header, value, trailer
+        pos += step
+
+
+def _first_primitive(content: bytes, tag_wanted: int = 4, length: Optional[int] = None) -> Optional[bytes]:
+    for cls, method, tag, _header, value, _trailer in _iter_tlv(content):
+        if cls == 0 and method == 0 and tag == tag_wanted and (length is None or len(value) == length):
+            return value
+        if method == 1:
+            found = _first_primitive(value, tag_wanted, length)
+            if found is not None:
+                return found
+    return None
+
+
+def _windows_filetime(raw: bytes) -> datetime.datetime:
+    ticks = int.from_bytes(raw, "little")
+    return datetime.datetime(1601, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(
+        microseconds=ticks // 10
+    )
+
+
+def parse_windows_authroot_disabled_hashes(
+    stl_bytes: bytes,
+    now: Optional[datetime.datetime] = None,
+) -> Set[str]:
+    """Return SHA-1 certificate hashes disabled by AuthRoot CERT_DISALLOWED_FILETIME.
+
+    Microsoft keeps disabled roots in the AuthRoot CTL and adds the
+    ``CERT_DISALLOWED_FILETIME_PROP_ID`` (1.3.6.1.4.1.311.10.11.104) attribute.
+    After that FILETIME (UTC), the root must no longer be used as a trust anchor.
+    The CTL subject identifier is the SHA-1 of the certificate DER, so it can be
+    matched directly against ``CertificateIdentity.sha1``.
+    """
+    utc_now = now or datetime.datetime.now(datetime.timezone.utc)
+    if utc_now.tzinfo is None:
+        utc_now = utc_now.replace(tzinfo=datetime.timezone.utc)
+
+    content_info = cms.ContentInfo.load(stl_bytes)
+    signed_data = content_info["content"]
+    ec_content = signed_data["encap_content_info"]["content"]
+    ctl_bytes = ec_content.contents if hasattr(ec_content, "contents") else bytes(ec_content)
+    if not isinstance(ctl_bytes, bytes) or not ctl_bytes:
+        return set()
+
+    disabled: Set[str] = set()
+    filetime_oid = "1.3.6.1.4.1.311.10.11.104"
+
+    def parse_attributes(content: bytes) -> Dict[str, bytes]:
+        attrs: Dict[str, bytes] = {}
+        for cls, method, tag, _header, value, _trailer in _iter_tlv(content):
+            if not (cls == 0 and method == 1 and tag == 16):
+                continue
+            parts = list(_iter_tlv(value))
+            if len(parts) < 2:
+                continue
+            oid_part, value_part = parts[0], parts[1]
+            if not (oid_part[0] == 0 and oid_part[2] == 6):
+                continue
+            oid = core.ObjectIdentifier.load(oid_part[3] + oid_part[4] + oid_part[5]).native
+            attrs[oid] = value_part[4] if value_part[1] == 1 else b""
+        return attrs
+
+    def walk(content: bytes) -> None:
+        for cls, method, tag, _header, value, _trailer in _iter_tlv(content):
+            if method != 1:
+                continue
+            parts = list(_iter_tlv(value))
+            if (
+                len(parts) == 2
+                and parts[0][0] == 0
+                and parts[0][2] == 4
+                and len(parts[0][4]) == 20
+                and parts[1][1] == 1
+                and parts[1][2] == 17
+            ):
+                identifier = parts[0][4].hex().lower()
+                attrs = parse_attributes(parts[1][4])
+                raw_value = attrs.get(filetime_oid)
+                if raw_value:
+                    raw_filetime = _first_primitive(raw_value, 4, 8)
+                    if raw_filetime is not None:
+                        try:
+                            disabled_at = _windows_filetime(raw_filetime)
+                        except (OverflowError, ValueError):
+                            logger.warning(
+                                "Ignoring out-of-range AuthRoot FILETIME for %s", identifier
+                            )
+                            continue
+                        if disabled_at <= utc_now:
+                            disabled.add(identifier)
+                continue
+            walk(value)
+
+    walk(ctl_bytes)
+    return disabled
+
+
 class RevocationStore:
     """Deep module encapsulating all revocation sources, persistence, and matching."""
 
@@ -279,6 +449,12 @@ class RevocationStore:
         self.onecrl_issuer_serial: Set[Tuple[str, str]] = set()
         self.mozilla_removed_sha256: Set[str] = set()
         self.ccadb_purposes_by_sha256: Dict[str, Set[str]] = {}
+        # AuthRoot FILETIME disables are a trust-source condition, not a CRL
+        # revocation. Keep them out of blacklist.txt, but still reject them
+        # while evaluating candidate roots.
+        self.windows_authroot_disabled_sha1: Set[str] = set()
+        # Signer-chain evidence for the CAB files verified during this run.
+        self.last_verifications: Dict[str, Dict[str, Any]] = {}
 
     @property
     def total_entries(self) -> int:
@@ -455,6 +631,10 @@ class RevocationStore:
         ccadb_csv_url: str,
         windows_disallowed_url: str,
         ccadb_all_v4_url: Optional[str] = None,
+        windows_authroot_url: Optional[str] = None,
+        windows_authroot_cab_bytes: Optional[bytes] = None,
+        windows_authroot_fallback_path: Optional[Path] = None,
+        now: Optional[datetime.datetime] = None,
         allow_stale: bool = False,
     ) -> Dict[str, object]:
         """Unconditionally refresh revocations, merge overrides, and write atomically."""
@@ -463,6 +643,7 @@ class RevocationStore:
 
         # Always retain existing entries + manual overrides
         self.load_file(blacklist_path)
+        self.load_authroot_disabled_file(blacklist_path.parent / "authroot-disabled.txt")
         overrides_count = self.load_file(overrides_path)
 
         stats: Dict[str, object] = {
@@ -473,9 +654,13 @@ class RevocationStore:
             "ccadb_v4_revoked_added": 0,
             "ccadb_v4_purposes": 0,
             "windows_disallowed_added": 0,
+            "windows_authroot_disabled_added": 0,
             "degraded": False,
             "errors": [],
+            "source_digests": {},
         }
+        source_digests: Dict[str, Dict[str, object]] = {}
+        stats["source_digests"] = source_digests
 
         primary_ok = 0
         onecrl_ok = False
@@ -483,6 +668,11 @@ class RevocationStore:
 
         try:
             onecrl_raw = http_get_bytes(onecrl_url, timeout=30, max_bytes=10_000_000)
+            source_digests["onecrl"] = {
+                "url": onecrl_url,
+                "sha256": hashlib.sha256(onecrl_raw).hexdigest(),
+                "bytes": len(onecrl_raw),
+            }
             added = self.load_onecrl_json(onecrl_raw.decode("utf-8", errors="replace"))
             stats["onecrl_added"] = added
             if added > 0:
@@ -496,6 +686,11 @@ class RevocationStore:
 
         try:
             ccadb_raw = http_get_bytes(ccadb_csv_url, timeout=30, max_bytes=10_000_000)
+            source_digests["ccadb_removed"] = {
+                "url": ccadb_csv_url,
+                "sha256": hashlib.sha256(ccadb_raw).hexdigest(),
+                "bytes": len(ccadb_raw),
+            }
             added = self.load_ccadb_removed_csv(ccadb_raw.decode("utf-8", errors="replace"))
             stats["ccadb_added"] = added
             if added > 0:
@@ -510,6 +705,11 @@ class RevocationStore:
         if ccadb_all_v4_url:
             try:
                 v4_raw = http_get_bytes(ccadb_all_v4_url, timeout=60, max_bytes=40_000_000)
+                source_digests["ccadb_all_v4"] = {
+                    "url": ccadb_all_v4_url,
+                    "sha256": hashlib.sha256(v4_raw).hexdigest(),
+                    "bytes": len(v4_raw),
+                }
                 v4_rev, v4_purp = self.load_ccadb_all_records_v4(v4_raw.decode("utf-8", errors="replace"))
                 stats["ccadb_v4_revoked_added"] = v4_rev
                 stats["ccadb_v4_purposes"] = v4_purp
@@ -519,7 +719,13 @@ class RevocationStore:
 
         try:
             cab_raw = http_get_bytes(windows_disallowed_url, timeout=30, max_bytes=10_000_000)
-            stl_bytes = verify_and_extract_cab_stl(cab_raw)
+            source_digests["windows_disallowed"] = {
+                "url": windows_disallowed_url,
+                "sha256": hashlib.sha256(cab_raw).hexdigest(),
+                "bytes": len(cab_raw),
+            }
+            stl_bytes, verify_details = verify_and_extract_cab_stl_details(cab_raw)
+            self.last_verifications["windows_disallowed"] = verify_details
             if stl_bytes:
                 win_md5, win_sha1, win_sha256 = parse_windows_stl_hashes(stl_bytes)
                 self.md5.update(win_md5)
@@ -532,6 +738,51 @@ class RevocationStore:
         except Exception as exc:
             logger.warning(f"Windows Disallowed STL 同步失败（保留已有条目）: {exc}")
             stats["errors"].append(f"windows_disallowed: {exc}")
+
+        live_disabled: Optional[Set[str]] = None
+        cab_bytes: Optional[bytes] = windows_authroot_cab_bytes
+        if cab_bytes is None and windows_authroot_url:
+            try:
+                cab_bytes = http_get_bytes(windows_authroot_url, timeout=30, max_bytes=10_000_000)
+            except Exception as exc:
+                stats["errors"].append(f"windows_authroot_download: {exc}")
+                logger.warning(f"Windows AuthRoot CAB 下载失败: {exc}")
+
+        if cab_bytes is not None:
+            try:
+                stl_bytes, verify_details = verify_and_extract_cab_stl_details(cab_bytes)
+                self.last_verifications["windows_authroot"] = verify_details
+                live_disabled = parse_windows_authroot_disabled_hashes(stl_bytes, now=now)
+                if not live_disabled:
+                    raise ValueError("live AuthRoot disabled list is empty")
+            except Exception as exc:
+                stats["errors"].append(f"windows_authroot: {exc}")
+                logger.warning(f"Windows AuthRoot 禁用列表解析失败: {exc}")
+
+        if live_disabled is not None:
+            # Replace, never union: a root Microsoft re-enables must disappear.
+            self.windows_authroot_disabled_sha1 = set(live_disabled)
+            stats["windows_authroot_disabled_added"] = len(live_disabled)
+        elif self.windows_authroot_disabled_sha1:
+            if not allow_stale:
+                raise RuntimeError(
+                    "Windows AuthRoot disabled list could not be parsed live; refusing to "
+                    "build while disabled roots could be republished "
+                    f"(pass --allow-stale-revocations to use the persisted set): {stats['errors']}"
+                )
+            stats["degraded"] = True
+            stats["windows_authroot_disabled_added"] = len(
+                self.windows_authroot_disabled_sha1
+            )
+            logger.warning(
+                "Windows AuthRoot 禁用列表使用持久化回退 (%d 条)；本次运行标记 degraded",
+                len(self.windows_authroot_disabled_sha1),
+            )
+        elif windows_authroot_url:
+            raise ValueError(
+                "Windows AuthRoot disabled list is unavailable (no live data, no persisted "
+                "fallback); refusing to build while disabled roots could be republished"
+            )
 
         if not (onecrl_ok and ccadb_ok):
             if allow_stale and previous_count > 0:
@@ -554,8 +805,45 @@ class RevocationStore:
             return stats
 
         self.save_atomic(blacklist_path)
+        self.save_authroot_disabled_atomic(
+            blacklist_path.parent / "authroot-disabled.txt"
+        )
         stats["total_entries"] = self.total_entries
         return stats
+
+    def save_authroot_disabled_atomic(self, path: Path) -> None:
+        """Persist AuthRoot FILETIME-disabled SHA-1s for offline audits."""
+        lines: List[str] = [
+            "# Microsoft AuthRoot CERT_DISALLOWED_FILETIME entries already in effect.",
+            "# These are trust-source conditions, not CRL revocations; kept out of blacklist.txt.",
+        ]
+        lines.extend(f"sha1:{h}" for h in sorted(self.windows_authroot_disabled_sha1))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".authroot_disabled_", suffix=".tmp", dir=str(path.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+    def load_authroot_disabled_file(self, path: Path) -> int:
+        """Load SHA-1 entries from an authroot-disabled.txt file."""
+        if not path.exists():
+            return 0
+        loaded = 0
+        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.split("#", 1)[0].strip().lower()
+            if not line.startswith("sha1:"):
+                continue
+            value = _normalize_hex(line.split(":", 1)[1])
+            if len(value) == 40:
+                self.windows_authroot_disabled_sha1.add(value)
+                loaded += 1
+        return loaded
 
     def save_atomic(self, blacklist_path: Path) -> None:
         """Atomically write normalized revocation entries to blacklist_path."""
@@ -587,12 +875,25 @@ class RevocationStore:
                 tmp_path.unlink(missing_ok=True)
             raise
 
+    def load_windows_authroot_disabled_cab(
+        self,
+        cab_bytes: bytes,
+        now: Optional[datetime.datetime] = None,
+    ) -> int:
+        """Replace the AuthRoot FILETIME-disabled set from a verified CAB."""
+        stl_bytes = verify_and_extract_cab_stl(cab_bytes)
+        disabled = parse_windows_authroot_disabled_hashes(stl_bytes, now=now)
+        self.windows_authroot_disabled_sha1 = set(disabled)
+        return len(disabled)
+
     def is_revoked(
         self,
         cert: CertificateIdentity,
         sources: Sequence[str] = (),
     ) -> Tuple[bool, str]:
         """Check certificate against all revocation dimensions."""
+        if cert.sha1 in self.windows_authroot_disabled_sha1:
+            return True, f"disabled:windows_authroot:{cert.sha1}"
         if cert.sha256 in self.sha256:
             return True, f"revoked:sha256:{cert.sha256}"
         if cert.sha1 in self.sha1:

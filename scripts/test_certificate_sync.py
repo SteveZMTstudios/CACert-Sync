@@ -13,6 +13,9 @@ import base64
 import datetime
 import json
 import os
+import plistlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -24,16 +27,34 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs7
 from cryptography.x509.oid import NameOID
+from lxml import etree
 
 SCRIPT_DIR = Path(__file__).parent.absolute()
 ROOT_DIR = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from cacert_sync.builder import CertificateSyncBuilder, sync_template_assets  # noqa: E402
+from cacert_sync.builder import (  # noqa: E402
+    BuildAuditError,
+    CertificateSyncBuilder,
+    _audit_aggregate_consistency,
+    build_aggregate_bundles,
+    compute_next_update_date,
+    sync_template_assets,
+)
+from cacert_sync import builder as builder_module  # noqa: E402
 from cacert_sync.models import CertificateIdentity, SourceResult  # noqa: E402
+from cacert_sync.provenance import (  # noqa: E402
+    EvidenceRecorder,
+    canonical_digest,
+    collect_artifacts,
+    library_digest,
+    sha256_hex,
+    write_evidence,
+    build_evidence_document,
+)
 from cacert_sync.renderer import PageRenderer, validate_html401_transitional  # noqa: E402
-from cacert_sync.revocation import RevocationStore, _verify_pkcs7_signature, parse_windows_stl_hashes, verify_and_extract_cab_stl  # noqa: E402
+from cacert_sync.revocation import RevocationStore, _verify_pkcs7_signature, parse_windows_authroot_disabled_hashes, parse_windows_stl_hashes, verify_and_extract_cab_stl, verify_and_extract_cab_stl_details  # noqa: E402
 from cacert_sync.sources import (
     _fetch_verified_windows_crt,
     parse_apple_tarball,
@@ -42,6 +63,9 @@ from cacert_sync.sources import (
     parse_mozilla_certdata_with_purposes,
 )  # noqa: E402
 from cacert_sync.trust import TrustPolicy, TrustStoreError  # noqa: E402
+from update_action_schedule import update_schedule  # noqa: E402
+from sync_certificates import run_audit_only  # noqa: E402
+from degraded_retry import after_build, clear_state, due, load_state, set_retry_cron  # noqa: E402
 
 
 def _make_root_cert(
@@ -214,6 +238,534 @@ class SecurityRegressionTests(unittest.TestCase):
         store.subject_spki_sha256.add(cert.subject_spki_sha256)
         revoked, reason = store.is_revoked(cert)
         self.assertFalse(revoked, reason)
+
+    def test_next_update_uses_first_expiry_with_three_month_long_cadence(self) -> None:
+        now = datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc)
+        # First expiry inside four months: use it directly.
+        self.assertEqual(
+            compute_next_update_date([datetime.date(2027, 1, 1)], now),
+            datetime.date(2027, 1, 1),
+        )
+        # Exactly four months is not "longer than four months".
+        self.assertEqual(
+            compute_next_update_date([datetime.date(2027, 4, 10)], now),
+            datetime.date(2027, 4, 10),
+        )
+        # First expiry beyond four months: refresh in three months.
+        self.assertEqual(
+            compute_next_update_date([datetime.date(2027, 7, 1)], now),
+            datetime.date(2027, 3, 10),
+        )
+        # The earliest of multiple certificates wins.
+        self.assertEqual(
+            compute_next_update_date(
+                [datetime.date(2027, 6, 11), datetime.date(2027, 6, 29)],
+                datetime.datetime(2027, 6, 4, tzinfo=datetime.timezone.utc),
+            ),
+            datetime.date(2027, 6, 11),
+        )
+        # Already-expired input schedules a cleanup run on the next day.
+        self.assertEqual(
+            compute_next_update_date([datetime.date(2026, 12, 9)], now),
+            datetime.date(2026, 12, 11),
+        )
+        with self.assertRaises(ValueError):
+            compute_next_update_date([], now)
+
+    def test_authroot_live_result_replaces_persisted_set(self) -> None:
+        cab_path = ROOT_DIR / "certs" / "all" / "authrootstl.cab"
+        if not cab_path.exists():
+            self.skipTest("certs/all/authrootstl.cab not present")
+        fake = "0" * 40
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "blacklist.txt").write_text(
+                "# seed\n" + "\n".join(f"sha256:{i:064x}" for i in range(21)) + "\n",
+                encoding="utf-8",
+            )
+            (root / "authroot-disabled.txt").write_text(f"sha1:{fake}\n", encoding="utf-8")
+            store = RevocationStore()
+            with mock.patch(
+                "cacert_sync.revocation.http_get_bytes",
+                side_effect=RuntimeError("network disabled"),
+            ):
+                stats = store.sync_from_upstreams(
+                    blacklist_path=root / "blacklist.txt",
+                    overrides_path=root / "overrides.txt",
+                    onecrl_url="https://example.invalid/onecrl",
+                    ccadb_csv_url="https://example.invalid/ccadb",
+                    windows_disallowed_url="http://example.invalid/cab",
+                    windows_authroot_cab_bytes=cab_path.read_bytes(),
+                    now=datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc),
+                    allow_stale=True,
+                )
+            self.assertNotIn(fake, store.windows_authroot_disabled_sha1)
+            self.assertGreater(len(store.windows_authroot_disabled_sha1), 100)
+            self.assertEqual(
+                stats["windows_authroot_disabled_added"],
+                len(store.windows_authroot_disabled_sha1),
+            )
+            persisted = (root / "authroot-disabled.txt").read_text(encoding="utf-8")
+            self.assertNotIn(f"sha1:{fake}", persisted)
+
+    def test_authroot_live_failure_marks_degraded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "blacklist.txt").write_text(
+                "# seed\n" + "\n".join(f"sha256:{i:064x}" for i in range(21)) + "\n",
+                encoding="utf-8",
+            )
+            fake = "1" * 40
+            (root / "authroot-disabled.txt").write_text(f"sha1:{fake}\n", encoding="utf-8")
+            store = RevocationStore()
+            with mock.patch(
+                "cacert_sync.revocation.http_get_bytes",
+                side_effect=RuntimeError("network disabled"),
+            ):
+                stats = store.sync_from_upstreams(
+                    blacklist_path=root / "blacklist.txt",
+                    overrides_path=root / "overrides.txt",
+                    onecrl_url="https://example.invalid/onecrl",
+                    ccadb_csv_url="https://example.invalid/ccadb",
+                    windows_disallowed_url="http://example.invalid/cab",
+                    windows_authroot_cab_bytes=b"not a cab",
+                    now=datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc),
+                    allow_stale=True,
+                )
+            self.assertTrue(stats["degraded"])
+            self.assertIn(fake, store.windows_authroot_disabled_sha1)
+
+    def test_authroot_live_failure_fails_closed_without_stale_flag(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "blacklist.txt").write_text(
+                "# seed\n" + "\n".join(f"sha256:{i:064x}" for i in range(21)) + "\n",
+                encoding="utf-8",
+            )
+            (root / "authroot-disabled.txt").write_text(
+                f"sha1:{'2' * 40}\n", encoding="utf-8"
+            )
+            store = RevocationStore()
+            with mock.patch.object(store, "load_onecrl_json", return_value=1), mock.patch.object(
+                store, "load_ccadb_removed_csv", return_value=1
+            ), mock.patch(
+                "cacert_sync.revocation.http_get_bytes",
+                side_effect=RuntimeError("disallowed offline"),
+            ), mock.patch(
+                "cacert_sync.revocation.parse_windows_authroot_disabled_hashes",
+                side_effect=RuntimeError("parser regression"),
+            ), mock.patch(
+                "cacert_sync.revocation.verify_and_extract_cab_stl",
+                return_value=b"stl",
+            ):
+                with self.assertRaisesRegex(
+                    RuntimeError, "Windows AuthRoot disabled list could not be parsed live"
+                ):
+                    store.sync_from_upstreams(
+                        blacklist_path=root / "blacklist.txt",
+                        overrides_path=root / "overrides.txt",
+                        onecrl_url="https://example.invalid/onecrl",
+                        ccadb_csv_url="https://example.invalid/ccadb",
+                        windows_disallowed_url="http://example.invalid/cab",
+                        windows_authroot_cab_bytes=b"anything",
+                        now=datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc),
+                        allow_stale=False,
+                    )
+
+    def test_authroot_disabled_reaches_is_revoked(self) -> None:
+        cab_path = ROOT_DIR / "certs" / "all" / "authrootstl.cab"
+        if not cab_path.exists():
+            self.skipTest("certs/all/authrootstl.cab not present")
+        store = RevocationStore()
+        count = store.load_windows_authroot_disabled_cab(
+            cab_path.read_bytes(),
+            now=datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc),
+        )
+        self.assertGreater(count, 100)
+        self.assertNotIn("0b7199a1c7f3addf7ba7eab8eb574ae80d60ddde", store.sha1)
+
+        disabled_cert, _ = _make_root_cert("AuthRoot Disabled Fixture")
+        store.windows_authroot_disabled_sha1.add(disabled_cert.sha1)
+        revoked, reason = store.is_revoked(disabled_cert)
+        self.assertTrue(revoked)
+        self.assertTrue(reason.startswith("disabled:windows_authroot:"))
+
+        allowed_cert, _ = _make_root_cert("AuthRoot Allowed Fixture")
+        self.assertFalse(store.is_revoked(allowed_cert)[0])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            disabled_file = Path(tmp) / "authroot-disabled.txt"
+            store.save_authroot_disabled_atomic(disabled_file)
+            reloaded = RevocationStore()
+            reloaded.load_authroot_disabled_file(disabled_file)
+            self.assertEqual(
+                reloaded.windows_authroot_disabled_sha1,
+                store.windows_authroot_disabled_sha1,
+            )
+            self.assertTrue(reloaded.is_revoked(disabled_cert)[0])
+
+    def test_update_action_schedule_rewrites_first_cron(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workflow = Path(tmp) / "workflow.yml"
+            workflow.write_text(
+                "on:\n  schedule:\n    - cron: '4 16 15 6,12 *'\n"
+                "  workflow_dispatch:\n",
+                encoding="utf-8",
+            )
+            cron = update_schedule(workflow, datetime.date(2027, 6, 10))
+            self.assertEqual(cron, "4 16 10 6 *")
+            text = workflow.read_text(encoding="utf-8")
+            self.assertIn("- cron: '4 16 10 6 *'", text)
+
+    def test_builder_emits_provenance_and_passes_offline_audit(self) -> None:
+        cab_path = ROOT_DIR / "certs" / "all" / "authrootstl.cab"
+        if not cab_path.exists():
+            self.skipTest("authrootstl.cab not present")
+        cab_bytes = cab_path.read_bytes()
+
+        shared_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        certs = [
+            _make_root_cert(f"Provenance Fixture {idx}", serial=1000 + idx, key=shared_key)[0]
+            for idx in range(50)
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(ROOT_DIR / "templates", root / "templates")
+            (root / "revoked-overrides.txt").write_text("", encoding="utf-8")
+
+            mozilla_result = SourceResult(
+                source="mozilla_nss",
+                certs=list(certs),
+                ok=True,
+                metadata={
+                    "url": "https://example.test/certdata.txt",
+                    "raw_sha256": sha256_hex(b"mozilla-fixture"),
+                    "raw_bytes": 15,
+                },
+            )
+            chrome_result = SourceResult(
+                source="chrome_root_store",
+                certs=list(certs),
+                ok=True,
+                metadata={
+                    "url": "https://example.test/root_store.textproto",
+                    "textproto_sha256": sha256_hex(b"chrome-fixture"),
+                    "textproto_bytes": 14,
+                },
+            )
+            windows_result = SourceResult(
+                source="windows_authroot",
+                certs=[],
+                ok=True,
+                metadata={"url": "http://example.test/authrootstl.cab"},
+            )
+
+            def fake_sync(self, **_kwargs):
+                return {
+                    "previous_count": 0,
+                    "overrides_count": 0,
+                    "degraded": False,
+                    "errors": [],
+                    "source_digests": {},
+                }
+
+            builder = CertificateSyncBuilder(
+                root_dir=root,
+                mozilla_urls=["https://example.test/certdata.txt"],
+                chrome_textproto_url="https://example.test/root_store.textproto",
+                chrome_certs_url="https://example.test/root_store.certs",
+                onecrl_url="https://example.test/onecrl",
+                ccadb_csv_url="https://example.test/ccadb.csv",
+                windows_disallowed_url="http://example.test/disallowed.cab",
+                windows_authroot_url="http://example.test/authrootstl.cab",
+                windows_cert_cdn_base="http://example.test/certs",
+                apple_tarball_url=None,
+                min_published_certs=50,
+            )
+
+            with mock.patch.object(builder_module, "fetch_mozilla_certdata", return_value=mozilla_result), \
+                 mock.patch.object(builder_module, "fetch_chrome_root_store", return_value=chrome_result), \
+                 mock.patch.object(builder_module, "fetch_windows_authroot_certs", return_value=windows_result), \
+                 mock.patch.object(builder_module, "http_get_bytes", return_value=cab_bytes), \
+                 mock.patch.object(RevocationStore, "sync_from_upstreams", fake_sync):
+                summary = builder.run(now=datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc))
+
+            self.assertEqual(summary["accepted"], 50)
+            evidence_path = root / "certs" / "provenance" / "evidence.json"
+            evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+            self.assertEqual(evidence["schema"], "cacert-sync.transparency/v1")
+            self.assertEqual(evidence["certificate_count"], 50)
+            self.assertEqual(evidence["build"]["environment"], "local")
+            self.assertTrue(evidence["artifacts_digest"].startswith("sha256:"))
+            artifact_paths = [item["path"] for item in evidence["artifacts"]]
+            self.assertIn("assets/ios6-settings.js", artifact_paths)
+            self.assertIn("certs/all/cacerts.pem", artifact_paths)
+            self.assertIn(
+                "windows_authroot",
+                [source["id"] for source in evidence["sources"]],
+            )
+            self.assertEqual(run_audit_only(root), 0)
+
+    def test_degraded_build_retry_is_one_shot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            provenance = root / "certs" / "provenance"
+            provenance.mkdir(parents=True)
+            evidence_path = provenance / "evidence.json"
+            evidence_path.write_text(
+                json.dumps(
+                    {
+                        "build": {
+                            "revocation_degraded": True,
+                            "revocation_errors": ["onecrl: timeout"],
+                            "run_url": "https://github.com/example/actions/runs/1",
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            first = after_build(root, retry=False, evidence_path=evidence_path)
+            self.assertTrue(first["scheduled"])
+            self.assertFalse(first["create_issue"])
+            state = load_state(root)
+            self.assertIsNotNone(state)
+            self.assertEqual(state["attempt"], 1)
+            self.assertFalse(due(root, force=False)["retry"])
+
+            state["retry_at"] = "2000-01-01T00:00:00Z"
+            (root / ".github" / "degraded-retry.json").write_text(
+                json.dumps(state), encoding="utf-8"
+            )
+            self.assertTrue(due(root, force=False)["retry"])
+
+            second = after_build(root, retry=True, evidence_path=evidence_path)
+            self.assertTrue(second["create_issue"])
+            self.assertIsNone(load_state(root))
+
+            after_build(root, retry=False, evidence_path=evidence_path)
+            self.assertIsNotNone(load_state(root))
+            healthy = {
+                "build": {
+                    "revocation_degraded": False,
+                    "revocation_errors": [],
+                    "run_url": "https://github.com/example/actions/runs/2",
+                }
+            }
+            evidence_path.write_text(json.dumps(healthy), encoding="utf-8")
+            cleared = after_build(root, retry=False, evidence_path=evidence_path)
+            self.assertTrue(cleared["cleared"])
+            self.assertIsNone(load_state(root))
+            self.assertFalse(clear_state(root))
+
+    def test_degraded_retry_rewrites_exact_cron(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workflow = Path(tmp) / "workflow.yml"
+            workflow.write_text(
+                "on:\n  schedule:\n    - cron: '4 16 4 6 *'\n"
+                "  workflow_dispatch:\n",
+                encoding="utf-8",
+            )
+            target = datetime.datetime(2027, 6, 10, 4, 5, 30, tzinfo=datetime.timezone.utc)
+            self.assertTrue(set_retry_cron(workflow, target))
+            text = workflow.read_text(encoding="utf-8")
+            self.assertIn("- cron: '5 4 10 6 *'", text)
+
+    def test_workflow_requires_signed_commits_and_attestations(self) -> None:
+        workflow = (ROOT_DIR / ".github" / "workflows" / "sync-certificates.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("id-token: write", workflow)
+        self.assertIn("attestations: write", workflow)
+        self.assertIn("actions/attest-build-provenance@v2", workflow)
+        self.assertIn("certs/provenance/evidence.json", workflow)
+        self.assertEqual(workflow.count("- cron:"), 1)
+        self.assertNotIn("*/15", workflow)
+        self.assertNotIn("*/3", workflow)
+        self.assertIn("issues: write", workflow)
+        self.assertIn("degraded_retry.py", workflow)
+        self.assertIn(".github/degraded-retry.json", workflow)
+        self.assertIn("degraded-retry in:title", workflow)
+        self.assertIn("certs/provenance/attestation-url.txt", workflow)
+        self.assertIn("certs/provenance/attestation/build.json", workflow)
+        self.assertIn("steps.attest.outputs.attestation-id", workflow)
+        self.assertIn("steps.attest.outputs.bundle-path", workflow)
+        self.assertNotIn("api.github.com", workflow)
+        self.assertIn("COMMIT_SIGNING_KEY", workflow)
+        self.assertIn("git commit -S", workflow)
+        self.assertNotIn("git commit -m", workflow)
+        source = (ROOT_DIR / "templates" / "assets" / "ios6-settings.src.js").read_text(
+            encoding="utf-8"
+        )
+        self.assertNotIn("api.github.com", source)
+        self.assertNotIn("raw.githubusercontent.com", source)
+        self.assertIn("attestation-url.txt", source)
+        self.assertIn("SigstoreVerifier", source)
+        self.assertIn("verifyArtifact", source)
+        self.assertIn("https://token.actions.githubusercontent.com", source)
+        self.assertIn("sync-certificates.yml@refs/heads/main", source)
+        self.assertIn("tuf-repo-cdn.sigstore.dev", source)
+        self.assertIn("根证书来源可经受透明计算检验。", source)
+        self.assertIn("当前状态无法核验。", source)
+        action = (
+            ROOT_DIR / ".github" / "actions" / "configure-signed-commits" / "action.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("commit.gpgsign true", action)
+        self.assertIn("gpg.format ssh", action)
+        self.assertIn("commit_signing_key.pub", action)
+
+    def test_provenance_evidence_is_tamper_evident(self) -> None:
+        cert, _ = _make_root_cert("Evidence Fixture", serial=904)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            certs_dir = root / "certs"
+            (certs_dir / "all").mkdir(parents=True)
+            (certs_dir / cert.normalized_filename()).write_text(cert.pem, encoding="utf-8")
+            (certs_dir / "all" / "cacerts.pem").write_text(cert.pem, encoding="utf-8")
+            (certs_dir / "index.json").write_text("[]\n", encoding="utf-8")
+            html_path = root / "index.html"
+            html_path.write_text("<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01 Transitional//EN\">\n", encoding="utf-8")
+
+            recorder = EvidenceRecorder()
+            recorder.record_fetch(
+                {
+                    "url": "https://example.test/root.txt",
+                    "fetched_at": "2026-12-14T00:00:00Z",
+                    "attempt": 1,
+                    "ok": True,
+                    "http_status": 200,
+                    "bytes": 4,
+                    "sha256": sha256_hex(b"test"),
+                    "tls": {"available": True, "verified": True},
+                }
+            )
+            artifacts = collect_artifacts(certs_dir, html_path)
+            document = build_evidence_document(
+                build={"environment": "github-actions", "bot_login": "github-actions[bot]"},
+                sources=[{"id": "fixture", "ok": True}],
+                artifacts=artifacts,
+                library=library_digest(certs_dir),
+                recorder=recorder,
+                certificate_count=1,
+                generated_at="2026-12-14T00:00:00Z",
+            )
+            info = write_evidence(document, certs_dir / "provenance")
+
+            self.assertTrue(document["evidence_digest"].startswith("sha256:"))
+            self.assertTrue(document["artifacts_digest"].startswith("sha256:"))
+            self.assertEqual(
+                document["library"]["count"],
+                1,
+            )
+            payload = json.loads(Path(info["evidence_path"]).read_text(encoding="utf-8"))
+            recorded_digest = payload.pop("evidence_digest")
+            self.assertEqual(recorded_digest, "sha256:" + canonical_digest(payload))
+            self.assertEqual(
+                (certs_dir / "provenance" / "evidence.sha256").read_text(encoding="utf-8").split()[0],
+                sha256_hex(Path(info["evidence_path"]).read_bytes()),
+            )
+
+            # Changing a published artifact must invalidate its recorded digest.
+            (certs_dir / "all" / "cacerts.pem").write_text("tampered\n", encoding="utf-8")
+            self.assertNotEqual(
+                sha256_hex((certs_dir / "all" / "cacerts.pem").read_bytes()),
+                next(item["sha256"] for item in document["artifacts"] if item["path"].endswith("cacerts.pem")),
+            )
+
+    def test_windows_cab_pkcs7_evidence_fields(self) -> None:
+        cab_path = ROOT_DIR / "certs" / "all" / "authrootstl.cab"
+        if not cab_path.exists():
+            self.skipTest("authrootstl.cab not present")
+        stl_bytes, details = verify_and_extract_cab_stl_details(cab_path.read_bytes())
+        self.assertTrue(stl_bytes)
+        self.assertTrue(details["message_digest_verified"])
+        self.assertTrue(details["signature_verified"])
+        self.assertTrue(details["chain_verified"])
+        self.assertTrue(details["anchor_verified"])
+        self.assertTrue(details["microsoft_organization_verified"])
+        self.assertIn("Microsoft Corporation", details["signer"]["subject"])
+        self.assertEqual(details["cab_sha256"], sha256_hex(cab_path.read_bytes()))
+        self.assertEqual(details["stl_sha256"], sha256_hex(stl_bytes))
+        self.assertTrue(details["anchor"]["subject"])
+        self.assertTrue(details["chain"])
+
+    def test_audit_only_rejects_stale_mobileconfig(self) -> None:
+        cert, _ = _make_root_cert("Audit Only Fixture", serial=903)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            certs_dir = root / "certs"
+            certs_dir.mkdir()
+            (certs_dir / cert.normalized_filename()).write_text(cert.pem, encoding="utf-8")
+            build_aggregate_bundles(certs_dir, authroot_url=None)
+            self.assertEqual(run_audit_only(root), 0)
+
+            mobile = certs_dir / "all" / "cacerts.mobileconfig"
+            profile = plistlib.loads(mobile.read_bytes())
+            profile["PayloadContent"] = []
+            mobile.write_bytes(plistlib.dumps(profile, fmt=plistlib.FMT_XML))
+            self.assertEqual(run_audit_only(root), 1)
+
+    def test_aggregate_audit_rejects_stale_mobileconfig(self) -> None:
+        cert_a, _ = _make_root_cert("Aggregate A", serial=901)
+        cert_b, _ = _make_root_cert("Aggregate B", serial=902)
+        with tempfile.TemporaryDirectory() as tmp:
+            certs_dir = Path(tmp) / "certs"
+            certs_dir.mkdir()
+            for cert in (cert_a, cert_b):
+                (certs_dir / cert.normalized_filename()).write_text(cert.pem, encoding="utf-8")
+            build_aggregate_bundles(certs_dir, authroot_url=None)
+            pem_blocks = [cert_a.pem, cert_b.pem]
+            _audit_aggregate_consistency(certs_dir / "all", pem_blocks)
+
+            mobile = certs_dir / "all" / "cacerts.mobileconfig"
+            profile = plistlib.loads(mobile.read_bytes())
+            profile["PayloadContent"] = [
+                item for item in profile["PayloadContent"] if item["PayloadContent"] == cert_a.der
+            ]
+            mobile.write_bytes(plistlib.dumps(profile, fmt=plistlib.FMT_XML))
+            with self.assertRaises(BuildAuditError):
+                _audit_aggregate_consistency(certs_dir / "all", pem_blocks)
+
+    def test_aggregate_audit_rejects_stale_crt_and_der(self) -> None:
+        cert_a, _ = _make_root_cert("Aggregate CRT A", serial=911)
+        cert_b, _ = _make_root_cert("Aggregate CRT B", serial=912)
+        with tempfile.TemporaryDirectory() as tmp:
+            certs_dir = Path(tmp) / "certs"
+            certs_dir.mkdir()
+            for cert in (cert_a, cert_b):
+                (certs_dir / cert.normalized_filename()).write_text(cert.pem, encoding="utf-8")
+            build_aggregate_bundles(certs_dir, authroot_url=None)
+            pem_blocks = [cert_a.pem, cert_b.pem]
+
+            crt = certs_dir / "all" / "cacerts.crt"
+            crt.write_text(cert_a.pem, encoding="utf-8")
+            with self.assertRaises(BuildAuditError):
+                _audit_aggregate_consistency(certs_dir / "all", pem_blocks)
+
+            build_aggregate_bundles(certs_dir, authroot_url=None)
+            der = certs_dir / "all" / "cacert.der"
+            try:
+                openssl = subprocess.run(
+                    [
+                        "openssl",
+                        "crl2pkcs7",
+                        "-nocrl",
+                        "-certfile",
+                        str(certs_dir / cert_a.normalized_filename()),
+                        "-outform",
+                        "DER",
+                        "-out",
+                        str(der),
+                    ],
+                    capture_output=True,
+                )
+            except FileNotFoundError:
+                self.skipTest("openssl unavailable")
+            if openssl.returncode != 0:
+                self.skipTest("openssl crl2pkcs7 unavailable")
+            with self.assertRaises(BuildAuditError):
+                _audit_aggregate_consistency(certs_dir / "all", pem_blocks)
 
     def test_mozilla_certdata_trust_and_distrust_after(self) -> None:
         c_trusted, _ = _make_root_cert("Mozilla Trusted", serial=1)
@@ -395,6 +947,19 @@ class SecurityRegressionTests(unittest.TestCase):
         md5s, sha1s, sha256s = parse_windows_stl_hashes(stl_bytes)
         self.assertGreater(len(sha1s), 100)
 
+        disabled = parse_windows_authroot_disabled_hashes(
+            stl_bytes,
+            now=datetime.datetime(2026, 12, 10, tzinfo=datetime.timezone.utc),
+        )
+        self.assertGreater(len(disabled), 100)
+        # SwissSign Gold Root CA - G3, disabled on 2019-08-01.
+        self.assertIn("0b7199a1c7f3addf7ba7eab8eb574ae80d60ddde", disabled)
+        disabled_before = parse_windows_authroot_disabled_hashes(
+            stl_bytes,
+            now=datetime.datetime(2019, 1, 1, tzinfo=datetime.timezone.utc),
+        )
+        self.assertNotIn("0b7199a1c7f3addf7ba7eab8eb574ae80d60ddde", disabled_before)
+
         # Tampering with CAB/STL must fail cryptographic verification
         tampered = bytearray(cab_bytes)
         tampered[-10] ^= 0xFF
@@ -432,9 +997,29 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("Quoted &quot;CA&quot; &lt;Test&gt; &amp; Co.", html_text)
         self.assertTrue(out_json.exists())
         self.assertTrue(out_js.exists())
-        catalog_html = out_json.parent / "catalog.html"
-        self.assertTrue(catalog_html.exists())
-        self.assertEqual(validate_html401_transitional(catalog_html.read_text(encoding="utf-8")), [])
+        self.assertFalse((out_json.parent / "catalog.html").exists())
+
+        catalog_xml = out_json.parent / "catalog.xml"
+        catalog_xsl = out_json.parent / "catalog.xsl"
+        self.assertTrue(catalog_xml.exists())
+        self.assertTrue(catalog_xsl.exists())
+        xml_text = catalog_xml.read_text(encoding="utf-8")
+        self.assertIn('type="text/xsl" href="catalog.xsl"', xml_text)
+        self.assertIn('src="../assets/vendor/xslt-polyfill.min.js"', xml_text)
+        self.assertIn('xmlns="http://www.w3.org/1999/xhtml"', xml_text)
+        polyfill = ROOT_DIR / "assets" / "vendor" / "xslt-polyfill.min.js"
+        self.assertTrue(polyfill.exists())
+        self.assertGreater(polyfill.stat().st_size, 500_000)
+        catalog_root = etree.fromstring(catalog_xml.read_bytes())
+        self.assertEqual(catalog_root.tag, "catalog")
+        self.assertEqual(catalog_root.get("count"), "1")
+        self.assertEqual(catalog_root.findtext("certificate/name"), cert.display_name)
+        transformed = etree.XSLT(etree.parse(str(catalog_xsl)))(etree.ElementTree(catalog_root))
+        transformed_html = str(transformed)
+        self.assertIn("HTML 4.01 Transitional", transformed_html)
+        self.assertIn('class="ios-nav-btn-left"', transformed_html)
+        self.assertNotIn("xslt-polyfill", transformed_html)
+        self.assertEqual(validate_html401_transitional(transformed_html), [])
         records = json.loads(out_json.read_text(encoding="utf-8"))
         self.assertEqual(records[0]["sha256"], cert.sha256)
 
@@ -486,8 +1071,21 @@ class SecurityRegressionTests(unittest.TestCase):
 
         html_text = out_html.read_text(encoding="utf-8")
         js_text = out_js.read_text(encoding="utf-8")
+        self.assertIn('id="transparencyStatus">当前状态无法核验。</span>', html_text)
+        self.assertIn('class="ios-group-header js-only" id="searchHeader"', html_text)
+        self.assertIn('id="attestationLink"', html_text)
+        self.assertIn('id="evidenceLink"', html_text)
+        self.assertIn('id="libraryLink"', html_text)
+        self.assertIn('id="runLink"', html_text)
+        for removed_id in (
+            'id="sumsLink"',
+            'id="evidenceDigestLink"',
+            'id="commitLink"',
+            'id="attestationPageLink"',
+        ):
+            self.assertNotIn(removed_id, html_text)
         self.assertIn(
-            "connect-src &#x27;self&#x27; https://direct1.example.test https://direct2.example.test https://probe1.example.test https://probe2.example.test;",
+            "connect-src &#x27;self&#x27; https://tuf-repo-cdn.sigstore.dev https://direct1.example.test https://direct2.example.test https://probe1.example.test https://probe2.example.test;",
             html_text,
         )
         self.assertIn('action="https://probe1.example.test/chain"', html_text)

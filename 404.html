@@ -3,14 +3,15 @@
 
 <head>
 	<title>文件不存在 - 可信CA证书库</title>
-	<meta charset="utf-8">
+	<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<link rel="stylesheet" type="text/css" href="assets/ios6-settings.css">
+	<link rel="stylesheet" type="text/css" href="/assets/ios6-settings.css">
 </head>
 
 <body class="pinstripe">
 	<div class="page-wrap">
 		<div class="ios-nav-bar">
+			<a class="ios-nav-btn-left" id="btnBack" href="/">证书库</a>
 			<div class="ios-nav-title" id="navTitle">可信CA证书库</div>
 			<button type="button" class="ios-nav-btn-right" id="langSwitchBtn"
 				onclick="toggleLanguage()">English</button>
@@ -19,7 +20,7 @@
 		<div class="page-content">
 			<div class="hero-panel rounded">
 				<div class="hero-left">
-					<img src="assets/certificate.png" alt="404" class="hero-icon" width="64" height="64">
+					<img src="/assets/certificate.png" alt="404" class="hero-icon" width="64" height="64">
 				</div>
 				<div class="hero-right">
 					<h1 id="heroTitle">文件不存在</h1>
@@ -30,9 +31,9 @@
 			<div class="ios-group-header" id="errorHeader">错误信息</div>
 			<div class="ios-group rounded">
 				<div class="ios-cell warning-cell">
-					HTTP 404 - Not Found<br />
+					HTTP 404 - Not Found<br>
 					<span id="pathPrefix">您请求的地址 </span><strong id="missingPath"></strong><span id="pathSuffix">
-						未在我们的服务器上检索到。</span><br />
+						未在我们的服务器上检索到。</span><br>
 					<span style="color: #6e5a17aa;" id="extraNote">这便是我们所知道的全部信息。</span>
 				</div>
 				<div class="ios-cell">
@@ -46,17 +47,17 @@
 			<div class="ios-group-header" id="tipsHeader">排查建议</div>
 			<div class="ios-group rounded">
 				<div class="ios-cell" id="tipsList">
-					· 稍后重新访问此页面。<br />
-					· 确保输入的 URL 正确无误。<br />
-					· 与带您到这里的人核实此页面上的地址是否正确。<br />
+					· 稍后重新访问此页面。<br>
+					· 确保输入的 URL 正确无误。<br>
+					· 与带您到这里的人核实此页面上的地址是否正确。<br>
 					· 使用搜索引擎搜索您正在寻找的关键字。
 				</div>
 			</div>
 
 			<div class="ios-footer rounded" id="pageFooter">
-				该项目仅收集和存储来自网络上公开的CA证书，不对其即时性和真实性做出保证。<br />
-				导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br />
-				页面设计版权所有 &copy; <span id="copyright-year">2026</span> SteveZMT <br />
+				该项目仅收集和存储来自网络上公开的CA证书，不对其即时性和真实性做出保证。<br>
+				导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br>
+				页面设计版权所有 &copy; <span id="copyright-year">2026</span> SteveZMT <br>
 			</div>
 		</div>
 	</div>
@@ -88,6 +89,7 @@
 				lang: "html-lang",
 				/* not used directly */
 				navTitle: "可信CA证书库",
+				btnBack: "证书库",
 				btnSwitch: "English",
 				heroTitle: "文件不存在",
 				heroDesc: "请求的资源未找到，可能该文件已被删除、移动或输入的 URL 有误。",
@@ -99,12 +101,13 @@
 				btnReport: "报告此问题",
 				tipsHeader: "排查建议",
 				tipsList:
-					"· 稍后重新访问此页面。<br />· 确保输入的 URL 正确无误。<br />· 与带您到这里的人核实此页面上的地址是否正确。<br />· 使用搜索引擎搜索您正在寻找的关键字。",
+					"· 稍后重新访问此页面。<br>· 确保输入的 URL 正确无误。<br>· 与带您到这里的人核实此页面上的地址是否正确。<br>· 使用搜索引擎搜索您正在寻找的关键字。",
 				footer:
-					'该项目仅收集和存储来自网络上公开的CA证书，不对其即时性和真实性做出保证。<br />导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br />页面设计版权所有 &copy; <span id="copyright-year">{year}</span> SteveZMT'
+					'该项目仅收集和存储来自网络上公开的CA证书，不对其即时性和真实性做出保证。<br>导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br>页面设计版权所有 &copy; {year} SteveZMT'
 			},
 			en: {
 				navTitle: "Trusted CA Store",
+				btnBack: "CA Store",
 				btnSwitch: "简体中文",
 				heroTitle: "File Not Found",
 				heroDesc:
@@ -117,9 +120,9 @@
 				btnReport: "Report This Issue",
 				tipsHeader: "Troubleshooting Tips",
 				tipsList:
-					"· Try visiting this page again later.<br />· Make sure the URL you entered is correct.<br />· Verify with whoever directed you here that the address is right.<br />· Use a search engine to look up what you were looking for.",
+					"· Try visiting this page again later.<br>· Make sure the URL you entered is correct.<br>· Verify with whoever directed you here that the address is right.<br>· Use a search engine to look up what you were looking for.",
 				footer:
-					'This project only aggregates and stores publicly available CA certificates and makes no guarantees regarding their currency or authenticity.<br />Importing CA certificates of unknown origin may expose your device to risks, including but not limited to network traffic interception.<br />Page design &copy; <span id="copyright-year">{year}</span> SteveZMT'
+					'This project only aggregates and stores publicly available CA certificates and makes no guarantees regarding their currency or authenticity.<br>Importing CA certificates of unknown origin may expose your device to risks, including but not limited to network traffic interception.<br>Page design &copy; {year} SteveZMT'
 			}
 		};
 		function _t(id, html) {
@@ -141,9 +144,9 @@
 		}
 		function applyLang(lang) {
 			var s = STRINGS[lang] || STRINGS.zh;
-			var yr = document.getElementById("copyright-year");
-			var year = yr ? yr.textContent || yr.innerText || "2026" : "2026";
+			var year = String((new Date()).getFullYear());
 			_txt("navTitle", s.navTitle);
+			_txt("btnBack", s.btnBack);
 			_txt("langSwitchBtn", s.btnSwitch);
 			_txt("heroTitle", s.heroTitle);
 			_txt("heroDesc", s.heroDesc);

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime
+import calendar
+import hashlib
 import logging
 import os
 import plistlib
@@ -14,9 +16,27 @@ import uuid
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
+from asn1crypto import cms
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+
 from .models import CertificateIdentity
+from .provenance import (
+    EVIDENCE,
+    build_evidence_document,
+    collect_artifacts,
+    collect_named_artifacts,
+    github_build_info,
+    library_digest,
+    write_evidence,
+    write_library_manifest,
+)
 from .renderer import PageRenderer, validate_html401_transitional
-from .revocation import RevocationStore, verify_and_extract_cab_stl
+from .revocation import (
+    RevocationStore,
+    verify_and_extract_cab_stl,
+    verify_and_extract_cab_stl_details,
+)
 from .sources import (
     fetch_apple_root_store,
     fetch_chrome_root_store,
@@ -32,6 +52,37 @@ _PEM_SPLIT_RE = re.compile(
     r"-----BEGIN CERTIFICATE-----\s*[A-Za-z0-9+/=\r\n]+?\s*-----END CERTIFICATE-----",
     re.DOTALL,
 )
+
+
+def _add_months(day: datetime.date, months: int) -> datetime.date:
+    month_index = day.month - 1 + months
+    year = day.year + month_index // 12
+    month = month_index % 12 + 1
+    last_day = calendar.monthrange(year, month)[1]
+    return datetime.date(year, month, min(day.day, last_day))
+
+
+def compute_next_update_date(
+    expiry_dates: Sequence[datetime.date],
+    now: datetime.datetime,
+    long_interval_months: int = 4,
+    long_interval_target_months: int = 3,
+) -> datetime.date:
+    """Use the earliest certificate expiry, with a 3-month cadence for long-lived sets.
+
+    If the earliest expiry is more than four months away, schedule a refresh in
+    three months instead.  Expired certificates schedule a cleanup run for the
+    next day; accepted certificates should normally make this branch unreachable.
+    """
+    if not expiry_dates:
+        raise ValueError("cannot compute next update date without published certificates")
+    today = now.date() if hasattr(now, "date") else now
+    earliest = min(expiry_dates)
+    if earliest <= today:
+        return today + datetime.timedelta(days=1)
+    if earliest > _add_months(today, long_interval_months):
+        return _add_months(today, long_interval_target_months)
+    return earliest
 
 
 class BuildAuditError(RuntimeError):
@@ -161,19 +212,9 @@ def build_aggregate_bundles(
             verbose=verbose,
         )
     except Exception as exc:
-        logger.warning(f"使用 PKCS7 生成 cacert.der 失败，回退单证书 DER: {exc}")
-        _run_openssl(
-            [
-                "x509",
-                "-in",
-                str(cert_files[0]),
-                "-outform",
-                "DER",
-                "-out",
-                str(cacert_der),
-            ],
-            verbose=verbose,
-        )
+        raise BuildAuditError(
+            f"cacert.der 必须由 crl2pkcs7 生成完整 PKCS#7；单证书回退无法通过聚合审计: {exc}"
+        ) from exc
 
     if authroot_cab_bytes is not None:
         verify_and_extract_cab_stl(authroot_cab_bytes, trusted_root_certs=trusted_root_certs)
@@ -236,13 +277,119 @@ def audit_staging(
         staging_certs_dir / "all" / "authrootstl.cab",
         staging_certs_dir / "index.json",
         staging_certs_dir / "index.js",
-        staging_certs_dir / "catalog.html",
+        staging_certs_dir / "catalog.xml",
+        staging_certs_dir / "catalog.xsl",
     ]
     for artifact in required_artifacts:
         if not artifact.exists() or artifact.stat().st_size == 0:
             raise BuildAuditError(f"Promised staged artifact missing or empty: {artifact.name}")
 
+    _audit_aggregate_consistency(staging_certs_dir / "all", pem_blocks)
+
     return {"pem_count": len(pem_blocks)}
+
+
+def _p12_cert_hashes(p12_path: Path) -> set[str]:
+    """Extract SHA-256 hashes of all certificates inside a PKCS#12 bundle."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        out_path = Path(tmp_dir) / "certs.pem"
+        args = [
+            "pkcs12",
+            "-in",
+            str(p12_path),
+            "-nokeys",
+            "-passin",
+            "pass:",
+            "-out",
+            str(out_path),
+        ]
+        try:
+            _run_openssl(args)
+        except Exception:
+            try:
+                _run_openssl(args + ["-legacy"])
+            except Exception as exc:
+                raise BuildAuditError(f"cacerts.p12 could not be read: {exc}") from exc
+        pem_text = out_path.read_text(encoding="utf-8", errors="replace")
+    hashes = set()
+    for chunk in _PEM_SPLIT_RE.findall(pem_text):
+        cert = x509.load_pem_x509_certificate(chunk.encode("ascii"))
+        hashes.add(hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest())
+    return hashes
+
+
+def _audit_aggregate_consistency(all_dir: Path, pem_blocks: Sequence[str]) -> None:
+    """Ensure every published aggregate contains exactly the staged certificates."""
+    expected_by_key: Dict[Tuple[bytes, str], CertificateIdentity] = {}
+    expected_hashes: set[str] = set()
+    for block in pem_blocks:
+        cert = CertificateIdentity.from_pem(block)
+        expected_by_key.setdefault((cert.issuer_der, cert.serial_hex), cert)
+        expected_hashes.add(cert.sha256)
+
+    mobileconfig_path = all_dir / "cacerts.mobileconfig"
+    try:
+        profile = plistlib.loads(mobileconfig_path.read_bytes())
+    except Exception as exc:
+        raise BuildAuditError(f"cacerts.mobileconfig is not a readable plist: {exc}") from exc
+
+    mobile_hashes = set()
+    for item in profile.get("PayloadContent", []):
+        der = item.get("PayloadContent")
+        if not isinstance(der, bytes) or not der:
+            raise BuildAuditError("cacerts.mobileconfig has an empty PayloadContent entry")
+        mobile_hashes.add(hashlib.sha256(der).hexdigest())
+
+    expected_mobile_hashes = {cert.sha256 for cert in expected_by_key.values()}
+    if mobile_hashes != expected_mobile_hashes:
+        missing = sorted(expected_mobile_hashes - mobile_hashes)
+        extra = sorted(mobile_hashes - expected_mobile_hashes)
+        raise BuildAuditError(
+            "cacerts.mobileconfig does not match staged certificates "
+            f"(missing={len(missing)}, extra={len(extra)}, "
+            f"first_missing={missing[:3]}, first_extra={extra[:3]})"
+        )
+
+    p12_path = all_dir / "cacerts.p12"
+    p12_hashes = _p12_cert_hashes(p12_path)
+    if p12_hashes != expected_hashes:
+        raise BuildAuditError(
+            "cacerts.p12 does not match staged certificates "
+            f"(missing={len(expected_hashes - p12_hashes)}, extra={len(p12_hashes - expected_hashes)})"
+        )
+
+    der_path = all_dir / "cacert.der"
+    try:
+        content_info = cms.ContentInfo.load(der_path.read_bytes())
+        der_certs = content_info["content"]["certificates"]
+        der_hashes = {
+            hashlib.sha256(cert.chosen.dump()).hexdigest()
+            for cert in der_certs
+            if cert.name == "certificate"
+        }
+    except Exception as exc:
+        raise BuildAuditError(f"cacert.der could not be parsed: {exc}") from exc
+    if der_hashes != expected_hashes:
+        raise BuildAuditError(
+            "cacert.der does not match staged certificates "
+            f"(missing={len(expected_hashes - der_hashes)}, extra={len(der_hashes - expected_hashes)})"
+        )
+
+    crt_path = all_dir / "cacerts.crt"
+    crt_text = crt_path.read_text(encoding="utf-8", errors="replace")
+    crt_hashes = {
+        hashlib.sha256(
+            x509.load_pem_x509_certificate(chunk.encode("ascii")).public_bytes(
+                serialization.Encoding.DER
+            )
+        ).hexdigest()
+        for chunk in _PEM_SPLIT_RE.findall(crt_text)
+    }
+    if crt_hashes != expected_hashes:
+        raise BuildAuditError(
+            "cacerts.crt does not match staged certificates "
+            f"(missing={len(expected_hashes - crt_hashes)}, extra={len(crt_hashes - expected_hashes)})"
+        )
 
 
 def sync_template_assets(root_dir: Path) -> None:
@@ -272,6 +419,73 @@ def _atomic_replace_dir(staging_dir: Path, target_dir: Path) -> None:
     finally:
         if backup_dir.exists():
             shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def _json_scalar_metadata(metadata: Dict[str, object]) -> Dict[str, object]:
+    """Keep only JSON scalar metadata; sets/bytes stay out of the evidence file."""
+    allowed: Dict[str, object] = {}
+    for key, value in metadata.items():
+        if value is None or isinstance(value, (str, int, float, bool)):
+            allowed[key] = value
+    return allowed
+
+
+def _source_evidence(
+    source_id: str,
+    label: str,
+    role: str,
+    result,
+    signature: Optional[Dict[str, object]] = None,
+) -> Dict[str, object]:
+    entry: Dict[str, object] = {
+        "id": source_id,
+        "label": label,
+        "role": role,
+        "ok": bool(result.ok),
+        "certificates": len(result.certs),
+        "metadata": _json_scalar_metadata(result.metadata),
+    }
+    if result.error:
+        entry["error"] = result.error
+    if signature:
+        entry["signature"] = signature
+    return entry
+
+
+def _revocation_evidence(
+    rev_stats: Dict[str, object],
+) -> List[Dict[str, object]]:
+    labels = {
+        "onecrl": ("Mozilla OneCRL", "onecrl_added"),
+        "ccadb_removed": ("CCADB Removed Certificates", "ccadb_added"),
+        "ccadb_all_v4": ("CCADB All Certificate Records v4", "ccadb_v4_revoked_added"),
+        "windows_disallowed": ("Microsoft Disallowed CTL", "windows_disallowed_added"),
+    }
+    digests = rev_stats.get("source_digests")
+    if not isinstance(digests, dict):
+        return []
+    verifications = EVIDENCE.as_dict()["verifications"]
+    entries: List[Dict[str, object]] = []
+    for key, info in digests.items():
+        if not isinstance(info, dict):
+            continue
+        label, count_key = labels.get(key, (key, ""))
+        entry: Dict[str, object] = {
+            "id": key,
+            "label": label,
+            "role": "revocation",
+            "ok": True,
+            "metadata": {
+                "url": info.get("url", ""),
+                "sha256": info.get("sha256", ""),
+                "bytes": info.get("bytes", 0),
+                "entries_added": rev_stats.get(count_key, 0) if count_key else 0,
+            },
+        }
+        if key == "windows_disallowed" and key in verifications:
+            entry["signature"] = verifications[key]
+        entries.append(entry)
+    return entries
 
 
 class CertificateSyncBuilder:
@@ -318,11 +532,51 @@ class CertificateSyncBuilder:
         allow_stale_revocations: bool = False,
     ) -> Dict[str, object]:
         utc_now = now or datetime.datetime.now(datetime.timezone.utc)
+        EVIDENCE.reset()
         blacklist_path = self.root_dir / "blacklist.txt"
         overrides_path = self.root_dir / "revoked-overrides.txt"
         template_path = self.root_dir / "templates" / "index.html"
 
-        # 1. Unconditionally sync revocations at the start of every build
+        # 1. Download the Microsoft AuthRoot CAB exactly once. Its DISALLOWED
+        # FILETIME entries and its certificate list must come from the same
+        # signed bytes, otherwise a failed download could let disabled roots
+        # back in through the Windows source while the revocation set is empty.
+        authroot_cab_bytes: Optional[bytes] = None
+        authroot_used_local_fallback = False
+        if self.windows_authroot_url:
+            local_cab = self.root_dir / "certs" / "all" / "authrootstl.cab"
+            try:
+                downloaded = http_get_bytes(
+                    self.windows_authroot_url, timeout=30, max_bytes=10_000_000
+                )
+            except Exception as download_exc:
+                logger.warning(f"AuthRoot CAB 下载失败，尝试本地回退: {download_exc}")
+                if not local_cab.exists():
+                    raise BuildAuditError(
+                        f"AuthRoot CAB 不可用且无本地回退，无法确定禁用根证书: {download_exc}"
+                    ) from download_exc
+                if not allow_stale_revocations:
+                    raise BuildAuditError(
+                        "AuthRoot CAB 下载失败；本地回退属于陈旧数据，必须显式传入 "
+                        f"--allow-stale-revocations: {download_exc}"
+                    ) from download_exc
+                authroot_cab_bytes = local_cab.read_bytes()
+                _stl, authroot_verify_details = verify_and_extract_cab_stl_details(authroot_cab_bytes)
+                EVIDENCE.record_verification("windows_authroot", authroot_verify_details)
+                authroot_used_local_fallback = True
+            else:
+                # A downloaded CAB that fails signature verification is a
+                # security event, not a transient network error: never fall back.
+                try:
+                    _stl, authroot_verify_details = verify_and_extract_cab_stl_details(downloaded)
+                except Exception as verify_exc:
+                    raise BuildAuditError(
+                        f"下载的 AuthRoot CAB 验签失败，拒绝使用本地回退: {verify_exc}"
+                    ) from verify_exc
+                EVIDENCE.record_verification("windows_authroot", authroot_verify_details)
+                authroot_cab_bytes = downloaded
+
+        # 2. Unconditionally sync revocations at the start of every build
         rev_store = RevocationStore()
         rev_stats = rev_store.sync_from_upstreams(
             blacklist_path=blacklist_path,
@@ -331,11 +585,20 @@ class CertificateSyncBuilder:
             ccadb_csv_url=self.ccadb_csv_url,
             windows_disallowed_url=self.windows_disallowed_url,
             ccadb_all_v4_url=self.ccadb_all_v4_url,
+            windows_authroot_url=self.windows_authroot_url,
+            windows_authroot_cab_bytes=authroot_cab_bytes,
+            windows_authroot_fallback_path=self.root_dir / "certs" / "all" / "authrootstl.cab",
+            now=utc_now,
             allow_stale=allow_stale_revocations,
         )
         logger.info(f"吊销列表同步完成: {rev_stats}")
+        for verification_key, verification_details in rev_store.last_verifications.items():
+            EVIDENCE.record_verification(verification_key, verification_details)
+        if authroot_used_local_fallback:
+            rev_stats["degraded"] = True
+            rev_stats.setdefault("errors", []).append("windows_authroot: local CAB fallback used")
 
-        # 2. Fetch authoritative trust stores (Mozilla & Chrome primary fail-closed; Windows & Apple secondary)
+        # 3. Fetch authoritative trust stores (Mozilla & Chrome primary fail-closed; Windows & Apple secondary)
         mozilla_res = fetch_mozilla_certdata(self.mozilla_urls, now=utc_now)
         chrome_res = fetch_chrome_root_store(
             self.chrome_textproto_url, self.chrome_certs_url, now=utc_now
@@ -346,19 +609,16 @@ class CertificateSyncBuilder:
             known_by_sha1[cert.sha1] = cert
 
         secondary_sources = {}
-        authroot_cab_bytes: Optional[bytes] = None
         if self.windows_authroot_url and self.windows_cert_cdn_base:
             win_res = fetch_windows_authroot_certs(
                 authroot_url=self.windows_authroot_url,
                 cert_cdn_base=self.windows_cert_cdn_base,
                 known_certs_by_sha1=known_by_sha1,
                 trusted_root_certs=mozilla_res.certs + chrome_res.certs,
+                authroot_cab_bytes=authroot_cab_bytes,
             )
             secondary_sources["windows"] = win_res
             if win_res.ok:
-                raw_cab = win_res.metadata.get("authroot_cab_bytes")
-                if isinstance(raw_cab, bytes):
-                    authroot_cab_bytes = raw_cab
                 for cert in win_res.certs:
                     known_by_sha1.setdefault(cert.sha1, cert)
             else:
@@ -401,11 +661,48 @@ class CertificateSyncBuilder:
                 f"Accepted certificate count {len(accepted)} < {self.min_published_certs}; aborting"
             )
 
+        next_update = compute_next_update_date(
+            [cert.not_after_dt.date() for cert, _sources, _purposes in accepted],
+            utc_now,
+        )
+
+        recorded_verifications = EVIDENCE.as_dict()["verifications"]
+        evidence_sources: List[Dict[str, object]] = [
+            _source_evidence(
+                "mozilla_nss", "Mozilla NSS certdata.txt", "primary", mozilla_res
+            ),
+            _source_evidence(
+                "chrome_root_store", "Chrome Root Store", "primary", chrome_res
+            ),
+        ]
+        if "windows" in secondary_sources:
+            evidence_sources.append(
+                _source_evidence(
+                    "windows_authroot",
+                    "Microsoft AuthRoot CTL",
+                    "secondary",
+                    secondary_sources["windows"],
+                    signature=recorded_verifications.get("windows_authroot"),
+                )
+            )
+        if "apple" in secondary_sources:
+            evidence_sources.append(
+                _source_evidence(
+                    "apple_root_store",
+                    "Apple Root Store",
+                    "secondary",
+                    secondary_sources["apple"],
+                )
+            )
+        evidence_sources.extend(_revocation_evidence(rev_stats))
+
         with tempfile.TemporaryDirectory(prefix="cacert_stage_", dir=str(self.root_dir)) as stage_root:
             stage_path = Path(stage_root)
             stage_certs = stage_path / "certs"
             stage_certs.mkdir(parents=True, exist_ok=True)
             stage_html = stage_path / "index.html"
+            stage_next_update = stage_path / "next-update.txt"
+            stage_next_update.write_text(next_update.isoformat() + "\n", encoding="utf-8")
 
             for cert, _sources, _purposes in accepted:
                 out_file = stage_certs / cert.normalized_filename()
@@ -441,13 +738,99 @@ class CertificateSyncBuilder:
             )
             logger.info(f"发布前审计通过: {audit_stats}")
 
-            # 4. Atomic publish only after audit succeeds
+            # Fail closed if HTTPS provenance is incomplete: the published
+            # claim is that every upstream byte came over a verified TLS
+            # session, so a missing peer certificate is a build error.
+            recorded_fetches = EVIDENCE.as_dict()["fetches"]
+            missing_tls = [
+                str(fetch.get("url"))
+                for fetch in recorded_fetches
+                if fetch.get("ok")
+                and fetch.get("transport") == "https"
+                and not (fetch.get("tls") or {}).get("available")
+            ]
+            unverified_tls = [
+                str(fetch.get("url"))
+                for fetch in recorded_fetches
+                if fetch.get("ok")
+                and fetch.get("transport") == "https"
+                and (fetch.get("tls") or {}).get("available")
+                and not (fetch.get("tls") or {}).get("verified")
+            ]
+            if missing_tls or unverified_tls:
+                raise BuildAuditError(
+                    "HTTPS 上游缺少可验证的 TLS 对端证据: "
+                    f"missing={missing_tls[:3]} unverified={unverified_tls[:3]}"
+                )
+
+            artifacts = collect_artifacts(stage_certs, stage_html)
+            # The page's own scripts and styles are part of the trust surface:
+            # a modified verifier could simply lie. Publish their digests too.
             sync_template_assets(self.root_dir)
+            artifacts.extend(
+                collect_named_artifacts(
+                    self.root_dir,
+                    [
+                        "assets/ios6-settings.js",
+                        "assets/ios6-lang.js",
+                        "assets/ios6-legacy-polyfills.js",
+                        "assets/ios6-settings.css",
+                        "assets/vendor/xslt-polyfill.min.js",
+                        "assets/vendor/sigstore-verify.min.js",
+                        "assets/transparency-ok.svg",
+                        "assets/transparency-fail.svg",
+                        "assets/transparency-checking.svg",
+                        "assets/status-update.svg",
+                    ],
+                )
+            )
+            artifacts.sort(key=lambda item: item["path"])
+            build_info = github_build_info(self.root_dir)
+            build_info["revocation_degraded"] = bool(rev_stats.get("degraded"))
+            build_info["revocation_errors"] = [
+                str(error) for error in rev_stats.get("errors", [])
+            ]
+            evidence_document = build_evidence_document(
+                build=build_info,
+                sources=evidence_sources,
+                artifacts=artifacts,
+                library=library_digest(stage_certs),
+                recorder=EVIDENCE,
+                certificate_count=len(accepted),
+                generated_at=utc_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            )
+            evidence_info = write_evidence(
+                evidence_document, stage_certs / "provenance"
+            )
+            library_info = write_library_manifest(
+                stage_certs, stage_certs / "provenance"
+            )
+            if library_info["sha256"] != evidence_document["library"]["sha256"]:
+                raise BuildAuditError("library.sha256 与证据中的证书库摘要不一致")
+            logger.info(
+                f"透明计算证据已生成: {evidence_info['evidence_sha256']} "
+                f"({len(artifacts)} artifacts)"
+            )
+
+            # 4. Atomic publish only after audit succeeds. next-update.txt is
+            # staged and swapped with os.replace so a failure cannot leave a
+            # half-written file behind.
             _atomic_replace_dir(stage_certs, self.root_dir / "certs")
             shutil.copy2(stage_html, self.root_dir / "index.html")
+            next_update_tmp = self.root_dir / ".next-update.tmp"
+            try:
+                shutil.copy2(stage_next_update, next_update_tmp)
+                os.replace(next_update_tmp, self.root_dir / "next-update.txt")
+            finally:
+                if next_update_tmp.exists():
+                    next_update_tmp.unlink()
 
         return {
             "accepted": len(accepted),
             "rejected": rejected_counts,
             "revocation": rev_stats,
+            "next_update": next_update.isoformat(),
+            "evidence": evidence_info,
+            "artifacts_digest": evidence_document["artifacts_digest"],
+            "evidence_digest": evidence_document["evidence_digest"],
         }

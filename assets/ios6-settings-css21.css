@@ -18,42 +18,66 @@ a {
 
 .page-wrap {
   width: 100%;
+  padding-top: 46px;
 }
 
 .ios-nav-bar {
-  position: relative;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 100;
   height: 44px;
-  border-bottom: 1px solid #4a5c73;
-  background: #708cae;
+  border-top: 1px solid #cdd5df;
+  border-bottom: 1px solid #2d3642;
+  background: #8195af;
   text-align: center;
   color: #ffffff;
 }
 
 .ios-nav-btn-right {
   position: absolute;
-  right: 8px;
+  right: 6px;
   top: 7px;
-  height: 29px;
-  line-height: 27px;
-  padding: 0 10px;
+  height: 30px;
+  line-height: 29px;
+  padding: 0 5px;
   font-size: 12px;
   font-weight: bold;
   color: #ffffff !important;
-  border: 1px solid #3b4e65;
-  background: #5c7595;
+  background: transparent;
+  border-style: solid;
+  border-color: transparent;
+  border-width: 0 5px 0 5px;
   cursor: pointer;
   outline: none;
 }
 
-.ios-nav-btn-right:active {
-  background: #4b5e77;
+.ios-nav-btn-left {
+  position: absolute;
+  left: 5px;
+  top: 7px;
+  height: 30px;
+  line-height: 29px;
+  padding: 0 2px 0 0;
+  font-size: 12px;
+  font-weight: bold;
+  color: #ffffff !important;
+  text-decoration: none;
+  background: transparent;
+  border-style: solid;
+  border-color: transparent;
+  border-width: 0 6px 0 13px;
+  cursor: pointer;
+  outline: none;
 }
 
 .ios-nav-title {
-  font-size: 19px;
+  font-size: 20px;
   line-height: 44px;
   font-weight: bold;
   letter-spacing: 0.2px;
+  color: #ffffff;
 }
 
 .page-content {
@@ -142,6 +166,16 @@ a {
   color: #6e5a17;
 }
 
+/* Controls that cannot work without JavaScript stay hidden until the runtime
+   marks the document as script-enabled (see the bootstrap at the end of body). */
+.js-only {
+  display: none;
+}
+
+body.js-enabled .js-only {
+  display: block;
+}
+
 .control-cell {
   background: #abb5c7;
   border-top: 1px solid #9da7b6;
@@ -171,35 +205,16 @@ a {
 .ios-icon-btn,
 .download-button,
 .cert-card-btn {
-  border: 1px solid #46566e;
-  background: #627b9b;
+  border-style: solid;
+  border-color: transparent;
+  border-width: 0 5px 0 5px;
+  background: transparent;
   color: #ffffff !important;
   font-family: inherit;
   font-size: 13px;
   font-weight: bold;
   cursor: pointer;
   vertical-align: middle;
-}
-
-
-.ios-btn:hover,
-.ios-icon-btn:hover,
-.download-button:hover,
-.cert-card-btn:hover {
-  /* 在原有渐变之上叠加一层半透明白色，使整体变亮 */
-  background: #ffffff;
-
-  /* 可选：略微提升内阴影高光，增强亮感（非必须） */
-}
-
-.ios-btn:active,
-.ios-icon-btn:active,
-.cert-card-btn:active {
-  background: #496386;
-
-  padding: 6px 8px 4px 10px;
-  /* 上+1，左+1，下-1，右-1，总宽高不变 */
-
 }
 
 /* 去除点击/触摸时的蓝色遮罩（适用所有按钮类和链接类） */
@@ -224,10 +239,12 @@ a {
   /* 火狐浏览器按钮内部虚线（可选） */
 }
 
-/* Blue confirmation button */
+/* Blue confirmation button (matches iOS 6 UIKit UINavigationBarDoneButton) */
 .ios-btn-blue {
-  border: 1px solid #1a3c6d;
-  background: #3060a1;
+  border-style: solid;
+  border-color: transparent;
+  border-width: 0 5px 0 5px;
+  background: transparent;
   color: #ffffff !important;
   font-family: inherit;
   font-size: 13px;
@@ -235,23 +252,18 @@ a {
   cursor: pointer;
   vertical-align: middle;
   margin-left: 6px;
-  padding: 5px 9px;
-}
-
-.ios-btn-blue:hover {
-  background: #ffffff;
-}
-
-.ios-btn-blue:active {
-  background: #184381;
-  padding: 6px 8px 4px 10px;
+  height: 30px;
+  line-height: 29px;
+  padding: 0 6px;
 }
 
 .ios-btn,
 .download-button {
   display: inline-block;
   margin-left: 6px;
-  padding: 5px 9px;
+  height: 30px;
+  line-height: 29px;
+  padding: 0 5px;
   font-size: 12px;
   color: #ffffff;
 }
@@ -259,7 +271,7 @@ a {
 .ios-icon-btn {
   width: 32px;
   height: 28px;
-  padding: 3px;
+  padding: 3px 0 4px 0;
 }
 
 .download-link,
@@ -488,12 +500,10 @@ body.pinstripe {
 .cert-card-btn {
   display: block;
   width: 80px;
-  padding: 2px 5px;
+  height: 28px;
+  line-height: 27px;
+  padding: 0 2px;
   text-align: center;
-}
-
-.cert-card-btn:active {
-  padding: 3px 4px 1px 6px !important;
 }
 
 /* Row 2: Metadata list */

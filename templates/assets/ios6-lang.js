@@ -6,6 +6,12 @@ function updateText(id, text) {
     el.textContent = text;
   }
 }
+function updatePlaceholder(id, text) {
+  var el = document.getElementById(id);
+  if (el && el.setAttribute) {
+    el.setAttribute('placeholder', text);
+  }
+}
 function initLang() {
   var saved = null;
   try {
@@ -31,9 +37,17 @@ function setLanguage(lang) {
   updateText('pageNavTitle', isEn ? 'Trusted CA Store' : '可信CA证书库');
   updateText('heroTitle', isEn ? 'Certificate Settings' : '证书管理');
   updateText('statusHeader', isEn ? 'Status' : '状态');
+  updateText('transparencyStatus', isEn ? 'Current state cannot be verified.' : '当前状态无法核验。');
+  updateText('transparencyDetail', isEn ? 'JavaScript and WebCrypto are required to verify the Sigstore bundle.' : '需要 JavaScript 与 WebCrypto 才能核验 Sigstore bundle。');
+  updateText('attestationLink', isEn ? 'Download GitHub attestation bundle' : 'GitHub Attestation bundle 下载');
+  updateText('evidenceLink', isEn ? 'Build evidence evidence.json' : '构建证据 evidence.json');
+  updateText('libraryLink', isEn ? 'Per-certificate digests library.sha256' : '逐证书摘要 library.sha256');
+  updateText('runLink', isEn ? 'Workflow run' : '工作流运行记录');
   updateText('downloadHeader', isEn ? 'Certificate Bundle Downloads' : '证书聚合下载');
   updateText('chainHeader', isEn ? 'Certificate Chain Diagnostics' : '证书链检测');
   updateText('searchHeader', isEn ? 'Search Certificates' : '搜索证书');
+  updatePlaceholder('urlInput', isEn ? 'Domain or URL (e.g. example.com)' : '输入域名或 URL（如 example.com）');
+  updatePlaceholder('searchInput', isEn ? 'Search name, issuer, or fingerprint' : '搜索证书名称、发行者或指纹');
   updateText('listHeader', isEn ? 'Downloadable Certificates' : '可下载证书');
   updateText('packLabel', isEn ? 'Combined Certificate Bundles:' : '聚合证书包：');
   updateText('winLabel', isEn ? 'Windows Trusted Root List:' : 'Windows 受信任根列表：');
@@ -80,6 +94,9 @@ function setLanguage(lang) {
   translateFooter(lang);
   translateCardDetails(lang);
   updateDownloadButtonsLang();
+  if (typeof window.renderTransparencyStatus === 'function') {
+    window.renderTransparencyStatus();
+  }
   if (typeof window.rerenderActiveResults === 'function') {
     window.rerenderActiveResults();
   }
