@@ -453,6 +453,13 @@ class SecurityRegressionTests(unittest.TestCase):
             root = Path(tmp)
             shutil.copytree(ROOT_DIR / "templates", root / "templates")
             (root / "revoked-overrides.txt").write_text("", encoding="utf-8")
+            (root / "blacklist.txt").write_text("", encoding="utf-8")
+            (root / "authroot-disabled.txt").write_text("", encoding="utf-8")
+            (root / "assets" / "vendor").mkdir(parents=True, exist_ok=True)
+            shutil.copy2(
+                ROOT_DIR / "assets" / "vendor" / "xslt-polyfill.min.js",
+                root / "assets" / "vendor" / "xslt-polyfill.min.js",
+            )
 
             mozilla_result = SourceResult(
                 source="mozilla_nss",
