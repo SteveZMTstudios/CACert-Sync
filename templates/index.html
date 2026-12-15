@@ -37,14 +37,13 @@
           <span class="ios-cell-main" id="certCountCell">当前包含 {{CERTIFICATE_COUNT}} 个证书</span>
         </div>
         <div class="ios-cell info-cell" id="transparencyCell">
-          <span class="ios-cell-icon"><img id="transparencyIcon" src="templates/assets/transparency-fail.svg" alt="" width="22" height="22"></span>
-          <span class="ios-cell-main" id="transparencyStatus">当前状态无法核验。</span><br>
-          <span class="ios-cell-main" id="transparencyDetail">需要 JavaScript 与 WebCrypto 才能核验 Sigstore bundle。</span><br>
+          <span class="ios-cell-icon"><img id="transparencyIcon" src="templates/assets/transparency-checking.svg" alt="" width="22" height="22"></span>
+          <span class="ios-cell-main" id="transparencyStatus">构建来源由 GitHub Attestations 证明</span><br>
+          <span class="ios-cell-main" id="transparencyDetail">正在检查构建凭证与证书库产物…</span><br>
           <span class="ios-cell-main" id="transparencyLinks">
-            <a href="https://github.com/stevezmtstudios/CACert-Sync/attestations" id="attestationLink" target="_blank">GitHub Attestation bundle 下载</a><br>
-            <a href="certs/provenance/evidence.json" id="evidenceLink">构建证据 evidence.json</a><br>
-            <a href="certs/provenance/library.sha256" id="libraryLink">逐证书摘要 library.sha256</a><br>
-            <a href="https://github.com/stevezmtstudios/CACert-Sync/actions" id="runLink" target="_blank">工作流运行记录</a>
+            <a href="https://github.com/SteveZMTstudios/CACert-Sync/attestations" id="attestationLink" target="_blank">GitHub Attestations</a><br>
+            <a href="certs/provenance/SHA256SUMS" id="checksumsLink">SHA256SUMS</a><br>
+            <a href="certs/provenance/evidence.json" id="evidenceLink">构建证据 evidence.json</a>
           </span>
         </div>
       </div>
@@ -176,8 +175,8 @@
       </div>
 
       <div class="ios-footer rounded" id="pageFooter">
-        该项目收集和存储来自网络上公开的CA证书，由相关权威来源做出保证。<br>
-        导入未知来源的CA证书或使证书列表过期可能会使您的设备陷入风险，包括但不限于网络流量被监视等。<br>
+        本项目收集并存储公开的 CA 证书，由各权威上游来源对其有效性负责。<br>
+        导入未知来源的 CA 证书或使用过期的证书列表可能带来安全风险，包括但不限于网络流量被监视。<br>
         页面设计版权所有 &copy; <span id="copyright-year">2026</span> SteveZMT
       </div>
 

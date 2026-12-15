@@ -2,9 +2,9 @@ name: CA Certificate Sync
 
 on:
   schedule:
-    # Rewritten after every run: earliest certificate expiry, or 3 months out,
-    # or the exact 6-hour degraded retry time.
-    - cron: '4 16 4 6 *'
+    # Static monthly fallback; Cloudflare Worker handles daily checks and
+    # dispatches this workflow when next-update.txt is due or 30 days elapse.
+    - cron: '0 4 1 * *'
 
   workflow_dispatch:
 
@@ -15,64 +15,20 @@ permissions:
   attestations: write
   issues: write
 
-env:
-  CACERT_BOT_LOGIN: ${{ vars.CACERT_BOT_LOGIN || 'github-actions[bot]' }}
-  CACERT_BOT_EMAIL: ${{ vars.CACERT_BOT_EMAIL || '41898282+github-actions[bot]@users.noreply.github.com' }}
-
 concurrency:
   group: ca-cert-sync
   cancel-in-progress: false
 
 jobs:
-  due:
+  sync-certificates:
     runs-on: ubuntu-latest
     outputs:
-      run: ${{ steps.check.outputs.run }}
-      retry: ${{ steps.check.outputs.retry }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: check
-        run: |
-          FORCE=""
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            FORCE="--force"
-          fi
-          python3 scripts/degraded_retry.py due --root . $FORCE > /tmp/degraded-due.json
-          cat /tmp/degraded-due.json
-          RETRY=$(python3 -c 'import json; print(str(json.load(open("/tmp/degraded-due.json"))["retry"]).lower())')
-          echo "retry=$RETRY" >> "$GITHUB_OUTPUT"
-
-          if [ "$RETRY" = "true" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          NEXT=$(tr -d '\r' < next-update.txt 2>/dev/null || true)
-          TODAY=$(date -u +%F)
-          if [ -n "$NEXT" ] && [[ "$TODAY" < "$NEXT" ]]; then
-            echo "run=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          fi
-
-  sync-certificates:
-    needs: due
-    if: needs.due.outputs.run == 'true'
-    runs-on: ubuntu-latest
+      degraded: ${{ steps.sync_audit.outputs.degraded }}
+      degraded_reason: ${{ steps.sync_audit.outputs.degraded_reason }}
 
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
-
-      - name: 配置提交签名
-        uses: ./.github/actions/configure-signed-commits
-        with:
-          signing-key: ${{ secrets.COMMIT_SIGNING_KEY }}
-          bot-login: ${{ env.CACERT_BOT_LOGIN }}
-          bot-email: ${{ env.CACERT_BOT_EMAIL }}
 
       - name: 设置 Python 环境
         uses: actions/setup-python@v5
@@ -98,36 +54,47 @@ jobs:
       - name: 构建前端并运行安全回归测试
         run: |
           test -s revoked-overrides.txt
-          grep -q "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b" revoked-overrides.txt
-          grep -q "40f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d00367" revoked-overrides.txt
+          .venv/bin/python scripts/verify_revoked_overrides.py \
+            revoked-overrides.txt --blacklist blacklist.txt
           npm run build
+          git diff --exit-code -- templates/assets/ios6-settings.js templates/assets/ios6-lang.js || {
+            echo "::error::compiled assets are stale; run 'npm run build' and commit the output"
+            exit 1
+          }
           .venv/bin/python scripts/test_certificate_sync.py --no-preview
+          .venv/bin/python scripts/test_completeness.py
           node --test worker/test_workers.mjs
 
       - name: 同步与审计证书（fail-closed）
+        id: sync_audit
         run: |
+          set -o pipefail
           .venv/bin/python scripts/sync_certificates.py --clean | tee run.log
           CERT_COUNT=$(find certs -maxdepth 1 -name "*.crt" | wc -l)
           echo "收集到 $CERT_COUNT 个受信任根证书"
           .venv/bin/python scripts/sync_certificates.py --audit-only
+          .venv/bin/python - <<'PY'
+          import json, os
+          ev = json.load(open("certs/provenance/evidence.json", encoding="utf-8"))
+          comp = ev.get("completeness") or {}
+          reasons = []
+          if not comp.get("revision_resolution_ok", True):
+              msg = f"上游 revision 解析发生回退: {comp.get('revision_resolution_failures')}"
+              print(f"::warning::{msg}")
+              reasons.append(msg)
+          if (ev.get("build") or {}).get("revocation_degraded"):
+              msg = f"吊销源处于降级状态: {(ev.get('build') or {}).get('revocation_errors')}"
+              print(f"::warning::{msg}")
+              reasons.append(msg)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"degraded={'true' if reasons else 'false'}\n")
+              out.write(f"degraded_reason={'; '.join(reasons).replace(chr(10), ' ')}\n")
+          PY
 
-      - name: 更新 Actions 定时
+      - name: 获取 RFC3161 时间戳
         run: |
-          .venv/bin/python scripts/update_action_schedule.py \
-            next-update.txt .github/workflows/sync-certificates.yml
-
-      - name: 记录降级重试状态
-        id: degraded
-        run: |
-          .venv/bin/python scripts/degraded_retry.py after-build \
-            --root "$GITHUB_WORKSPACE" \
-            --workflow .github/workflows/sync-certificates.yml \
-            --retry "${{ needs.due.outputs.retry }}" \
-            --evidence certs/provenance/evidence.json \
-            > /tmp/degraded-state.json
-          cat /tmp/degraded-state.json
-          CREATE_ISSUE=$(python3 -c 'import json; print(str(json.load(open("/tmp/degraded-state.json"))["create_issue"]).lower())')
-          echo "create_issue=$CREATE_ISSUE" >> "$GITHUB_OUTPUT"
+          .venv/bin/python scripts/timestamp_manifest.py \
+            --root "$GITHUB_WORKSPACE"
 
       - name: 生成构建来源证明（GitHub Attestations）
         id: attest
@@ -142,9 +109,10 @@ jobs:
             certs/catalog.xml
             certs/catalog.xsl
             certs/provenance/evidence.json
+            certs/provenance/timestamp.tsr
+            certs/provenance/timestamp.json
+            certs/provenance/timestamp-request.json
             certs/provenance/SHA256SUMS
-            certs/provenance/library.sha256
-            certs/provenance/evidence.sha256
             certs/all/cacerts.pem
             certs/all/cacerts.crt
             certs/all/cacerts.p12
@@ -156,7 +124,6 @@ jobs:
             assets/ios6-legacy-polyfills.js
             assets/ios6-settings.css
             assets/vendor/xslt-polyfill.min.js
-            assets/vendor/sigstore-verify.min.js
             assets/transparency-ok.svg
             assets/transparency-fail.svg
             assets/transparency-checking.svg
@@ -176,39 +143,39 @@ jobs:
             > certs/provenance/attestation-url.txt
 
       - name: 提交证书更新
+        id: commit
         run: |
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
           mkdir -p ~/.ssh
           echo "${{ secrets.DEPLOY_KEY }}" > ~/.ssh/id_ed25519
           chmod 600 ~/.ssh/id_ed25519
           ssh-keyscan github.com >> ~/.ssh/known_hosts
 
-          git add -f certs/ index.html assets/ blacklist.txt next-update.txt authroot-disabled.txt .github/workflows/sync-certificates.yml .github/actions/
-          git add -A .github/degraded-retry.json 2>/dev/null || true
+          git add -f certs/ index.html assets/ blacklist.txt next-update.txt authroot-disabled.txt
+          git add -f .github/ccadb-total.json 2>/dev/null || true
 
           DATE=$(date +"%Y-%m-%d")
           if git diff --cached --quiet; then
             echo "没有更改需要提交"
+            echo "committed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git commit -S -m "更新CA证书库 ($DATE)"
-          git cat-file -p HEAD | grep -q '^gpgsig ' || { echo "::error::提交未包含签名"; exit 1; }
+          EVIDENCE_SHA256=$(sha256sum certs/provenance/evidence.json | awk '{print $1}')
+          TIMESTAMP_SHA256=$(sha256sum certs/provenance/timestamp.tsr | awk '{print $1}')
+          CERT_COUNT=$(python3 -c 'import json; print(json.load(open("certs/provenance/evidence.json"))["certificate_count"])')
+          TIMESTAMP_TIME=$(python3 -c 'import json; print(json.load(open("certs/provenance/timestamp.json"))["timestamp"])')
+          git commit \
+            -m "更新CA证书库 ($DATE)" \
+            -m "Certificate-Count: $CERT_COUNT" \
+            -m "Evidence-SHA256: $EVIDENCE_SHA256" \
+            -m "RFC3161-Timestamp-SHA256: $TIMESTAMP_SHA256" \
+            -m "RFC3161-Time: $TIMESTAMP_TIME"
 
           git remote set-url origin git@github.com:${GITHUB_REPOSITORY}.git
           git push origin HEAD:${GITHUB_REF}
-
-      - name: 创建降级重试失败 Issue
-        if: steps.degraded.outputs.create_issue == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TITLE="[degraded-retry] CA 证书同步连续降级 ($(date -u +%F))"
-          COUNT=$(gh issue list --state open --search "degraded-retry in:title" --json number --jq 'length')
-          if [ "$COUNT" != "0" ]; then
-            echo "已有同类 open issue，跳过"
-            exit 0
-          fi
-          BODY=$(python3 -c 'import json,os; d=json.load(open("/tmp/degraded-state.json")); print("**Attempt:** %s\n\n**Errors:**\n%s\n\n**Run:** %s/%s/actions/runs/%s" % (d.get("attempt"), "\n".join("- "+str(e) for e in d.get("errors", [])), os.environ.get("GITHUB_SERVER_URL","https://github.com"), os.environ.get("GITHUB_REPOSITORY",""), os.environ.get("GITHUB_RUN_ID","")))')
-          gh issue create --title "$TITLE" --body "$BODY"
+          echo "committed=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: 压缩日志文件
         if: always()
@@ -233,10 +200,12 @@ jobs:
           echo "isodate=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> $GITHUB_OUTPUT
 
       - name: 创建新版本
+        if: steps.commit.outputs.committed == 'true'
         uses: softprops/action-gh-release@v2
         with:
           name: "CA证书库 ${{ steps.datetime.outputs.date }}"
-          tag_name: "release-${{ steps.datetime.outputs.datetime }}"
+          tag_name: "commit-${{ steps.commit.outputs.sha }}"
+          target_commitish: ${{ steps.commit.outputs.sha }}
           body: |
             CA证书自动更新，发布日期: ${{ steps.datetime.outputs.isodate }}
 
@@ -246,13 +215,12 @@ jobs:
             - 吊销交叉过滤: Mozilla OneCRL, CCADB Removed, Windows Disallowed STL, revoked-overrides.txt
 
             透明计算材料:
-            - certs/provenance/evidence.json（上游抓取 SHA-256、TLS 对端、PKCS#7 验签结果、产物摘要）
+            - certs/provenance/evidence.json（上游抓取 URL、revision、SHA-256、验签结果与产物摘要）
+            - certs/provenance/timestamp.tsr
+            - certs/provenance/timestamp.json
             - certs/provenance/attestation/build.json
             - certs/provenance/SHA256SUMS
-            - certs/provenance/library.sha256
-            - certs/provenance/evidence.sha256
             - certs/provenance/attestation-url.txt
-            - assets/vendor/sigstore-verify.min.js
             - GitHub Actions Attestations（本仓库 attestations 页面）
             - 本 Release 对应的 Actions 运行日志
           files: |
@@ -264,67 +232,51 @@ jobs:
             certs/catalog.xml
             certs/catalog.xsl
             certs/provenance/evidence.json
+            certs/provenance/timestamp.tsr
+            certs/provenance/timestamp.json
+            certs/provenance/timestamp-request.json
             certs/provenance/attestation/build.json
             certs/provenance/attestation-url.txt
             certs/provenance/SHA256SUMS
-            certs/provenance/library.sha256
-            certs/provenance/evidence.sha256
             certs/all/cacerts.pem
             certs/all/cacerts.crt
             certs/all/cacerts.p12
             certs/all/cacert.der
             certs/all/cacerts.mobileconfig
             certs/all/authrootstl.cab
-            assets/vendor/sigstore-verify.min.js
           draft: false
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  keepalive-on-failure:
-    needs: [due, sync-certificates]
-    if: always() && (failure() || cancelled())
+  report-failure:
+    needs: sync-certificates
+    if: always() && (failure() || cancelled() || needs.sync-certificates.outputs.degraded == 'true')
     runs-on: ubuntu-latest
+    permissions:
+      issues: write
     steps:
-      - uses: actions/checkout@v4
-      - name: 配置提交签名
-        uses: ./.github/actions/configure-signed-commits
-        with:
-          signing-key: ${{ secrets.COMMIT_SIGNING_KEY }}
-          bot-login: ${{ env.CACERT_BOT_LOGIN }}
-          bot-email: ${{ env.CACERT_BOT_EMAIL }}
-      - name: 失败后保持调度活跃
+      - name: 失败或降级时发送 Issue 汇报
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SYNC_RESULT: ${{ needs.sync-certificates.result }}
+          DEGRADED: ${{ needs.sync-certificates.outputs.degraded }}
+          DEGRADED_REASON: ${{ needs.sync-certificates.outputs.degraded_reason }}
         run: |
-          RETRY="${{ needs.due.outputs.retry }}"
-          mkdir -p ~/.ssh
-          echo "${{ secrets.DEPLOY_KEY }}" > ~/.ssh/id_ed25519
-          chmod 600 ~/.ssh/id_ed25519
-          ssh-keyscan github.com >> ~/.ssh/known_hosts
-          echo "$(date -u +%F)" > .github/last-schedule-check.txt
-          if [ "$RETRY" = "true" ]; then
-            python3 scripts/degraded_retry.py clear --root . || true
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          TODAY=$(date -u +%F)
+          if [ "$SYNC_RESULT" = "success" ] && [ "$DEGRADED" = "true" ]; then
+            TAG="[sync-degraded]"
+            TITLE="${TAG} CA 证书同步降级 (${TODAY})"
+            BODY="GitHub Actions 同步构建完成，但存在降级或回退警告：\n\n- ${DEGRADED_REASON}\n\n运行记录：${RUN_URL}"
+          else
+            TAG="[sync-failure]"
+            TITLE="${TAG} CA 证书同步失败 (${TODAY})"
+            BODY="GitHub Actions 同步任务失败或被取消（result=${SYNC_RESULT}），请查看运行日志。\n\n运行记录：${RUN_URL}"
           fi
-          if [ -f next-update.txt ]; then
-            python3 scripts/update_action_schedule.py \
-              next-update.txt .github/workflows/sync-certificates.yml
-          fi
-          git add -A .github/last-schedule-check.txt
-          git add .github/workflows/sync-certificates.yml
-          git add -A .github/degraded-retry.json 2>/dev/null || true
-          if ! git diff --cached --quiet; then
-            git commit -S -m "chore: schedule keepalive after failed sync ($(date -u +%F))"
-            git cat-file -p HEAD | grep -q '^gpgsig ' || { echo "::error::签名提交失败"; exit 1; }
-            git remote set-url origin git@github.com:${GITHUB_REPOSITORY}.git
-            git push origin HEAD:${GITHUB_REF}
-          fi
-
-          if [ "$RETRY" = "true" ]; then
-            TITLE="[degraded-retry] 降级重试构建失败 ($(date -u +%F))"
-            COUNT=$(gh issue list --state open --search "degraded-retry in:title" --json number --jq 'length')
-            if [ "$COUNT" = "0" ]; then
-              BODY=$(printf '降级构建的 3 小时重试在 GitHub Actions 中失败。\n\n运行记录: %s/%s/actions/runs/%s' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")
-              gh issue create --title "$TITLE" --body "$BODY"
-            fi
+          EXISTING=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "${TAG} in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING" ]; then
+            gh issue comment "$EXISTING" --repo "$GITHUB_REPOSITORY" --body "$(printf '%b' "$BODY")"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "$(printf '%b' "$BODY")"
           fi

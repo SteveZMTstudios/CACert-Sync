@@ -16,6 +16,139 @@ import {
 export { normalizeA2zChain, validateHost };
 
 const CACHE_TTL_SECONDS = 300;
+const DEFAULT_GITHUB_REPO = 'SteveZMTstudios/CACert-Sync';
+const DEFAULT_WORKFLOW_FILE = 'sync-certificates.yml';
+const DEFAULT_MAX_AGE_DAYS = 30;
+
+export async function evaluateSyncTrigger(env = {}, now = new Date(), fetchFn = fetch) {
+  const token = String(env.GITHUB_DISPATCH_TOKEN || '').trim();
+  if (!token) {
+    return { dispatched: false, reason: 'missing_token' };
+  }
+
+  const repo = String(env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
+  const branch = String(env.GITHUB_REF || 'main').trim();
+  const workflow = String(env.GITHUB_WORKFLOW || DEFAULT_WORKFLOW_FILE).trim();
+  const maxAgeDays = Number(env.SYNC_MAX_AGE_DAYS) > 0 ? Number(env.SYNC_MAX_AGE_DAYS) : DEFAULT_MAX_AGE_DAYS;
+  const today = now.toISOString().slice(0, 10);
+  const rawBase = `https://raw.githubusercontent.com/${repo}/${branch}`;
+
+  let reason = '';
+  try {
+    const nextResp = await fetchFn(env.NEXT_UPDATE_URL || `${rawBase}/next-update.txt`);
+    if (nextResp.ok) {
+      const nextDate = (await nextResp.text()).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(nextDate) && today >= nextDate) {
+        reason = `next_update_due:${nextDate}`;
+      }
+    }
+  } catch (_) {}
+
+  if (!reason) {
+    try {
+      const evResp = await fetchFn(env.EVIDENCE_URL || `${rawBase}/certs/provenance/evidence.json`);
+      if (evResp.ok) {
+        const ev = await evResp.json();
+        const generatedAt = Date.parse(String(ev && ev.generated_at ? ev.generated_at : ''));
+        if (Number.isFinite(generatedAt)) {
+          const ageDays = (now.getTime() - generatedAt) / 86400000;
+          if (ageDays >= maxAgeDays) {
+            reason = `max_age_exceeded:${Math.floor(ageDays)}d`;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (!reason) {
+    return { dispatched: false, reason: 'up_to_date' };
+  }
+
+  const dispatchUrl = `https://api.github.com/repos/${repo}/actions/workflows/${workflow}/dispatches`;
+  const resp = await fetchFn(dispatchUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'cacert-sync-cf-trigger/1.0',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ ref: branch }),
+  });
+
+  if (!resp.ok) {
+    return { dispatched: false, reason: `dispatch_failed:${resp.status}` };
+  }
+  return { dispatched: true, reason };
+}
+
+export async function handleTransparencyRequest(env = {}, fetchFn = fetch) {
+  const repo = String(env.GITHUB_REPO || DEFAULT_GITHUB_REPO).trim();
+  const branch = String(env.GITHUB_REF || 'main').trim();
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': 'cacert-sync-cf-probe/1.0',
+  };
+  if (env.GITHUB_DISPATCH_TOKEN) {
+    headers.Authorization = `Bearer ${String(env.GITHUB_DISPATCH_TOKEN).trim()}`;
+  }
+
+  let latestCommit = '';
+  let latestReleaseTag = '';
+  let latestReleaseCommit = '';
+  let hasAttestation = false;
+  const warnings = [];
+
+  try {
+    const commitResp = await fetchFn(`https://api.github.com/repos/${repo}/commits/${branch}`, { headers });
+    if (commitResp.ok) {
+      const data = await commitResp.json();
+      latestCommit = String(data && data.sha ? data.sha : '');
+    } else {
+      warnings.push(`commit_http_${commitResp.status}`);
+    }
+  } catch (err) {
+    warnings.push(`commit_error:${err && err.message ? err.message : String(err)}`);
+  }
+
+  try {
+    const relResp = await fetchFn(`https://api.github.com/repos/${repo}/releases/latest`, { headers });
+    if (relResp.ok) {
+      const rel = await relResp.json();
+      latestReleaseTag = String(rel && rel.tag_name ? rel.tag_name : '');
+      latestReleaseCommit = String(rel && rel.target_commitish ? rel.target_commitish : '');
+      const body = String(rel && rel.body ? rel.body : '');
+      if (body.indexOf('attestation') !== -1 || body.indexOf('GitHub Actions Attestations') !== -1) {
+        hasAttestation = true;
+      }
+    } else if (relResp.status !== 404) {
+      warnings.push(`release_http_${relResp.status}`);
+    }
+  } catch (err) {
+    warnings.push(`release_error:${err && err.message ? err.message : String(err)}`);
+  }
+
+  const relCommitLower = latestReleaseCommit.toLowerCase();
+  const tagCommitBound = Boolean(
+    /^[0-9a-f]{40}$/.test(relCommitLower) && latestReleaseTag.toLowerCase() === `commit-${relCommitLower}`,
+  );
+
+  return jsonResponse(
+    {
+      ok: Boolean(latestCommit),
+      repo,
+      branch,
+      latestCommit,
+      latestReleaseTag,
+      latestReleaseCommit,
+      tagCommitBound,
+      hasAttestation,
+      observedAt: new Date().toISOString(),
+      warnings,
+    },
+    latestCommit ? 200 : 502,
+  );
+}
 
 export async function handleChainRequest(
   request,
@@ -135,6 +268,21 @@ export default {
     if (url.pathname === '/health') {
       return jsonResponse({ ok: true, service: 'cacert-chain-probe-cf' }, 200);
     }
+    if (url.pathname === '/transparency') {
+      const cache = typeof caches !== 'undefined' ? caches.default : null;
+      const cacheKey = new Request(url.toString(), { method: 'GET' });
+      if (cache) {
+        const cached = await cache.match(cacheKey);
+        if (cached) return cached;
+      }
+      const resp = await handleTransparencyRequest(env);
+      if (cache && resp.status === 200 && ctx && typeof ctx.waitUntil === 'function') {
+        const toCache = new Response(resp.clone().body, resp);
+        toCache.headers.set('Cache-Control', `public, max-age=${CACHE_TTL_SECONDS}`);
+        ctx.waitUntil(cache.put(cacheKey, toCache));
+      }
+      return resp;
+    }
     if (url.pathname !== '/chain') {
       return jsonResponse({ error: 'not_found' }, 404);
     }
@@ -162,5 +310,14 @@ export default {
       ctx.waitUntil(cache.put(cacheKey, toCache));
     }
     return resp;
+  },
+
+  async scheduled(_event, env, ctx) {
+    const task = evaluateSyncTrigger(env);
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(task);
+      return;
+    }
+    await task;
   },
 };

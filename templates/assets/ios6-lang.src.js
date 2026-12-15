@@ -44,14 +44,15 @@ function setLanguage(lang) {
   updateText('pageNavTitle', isEn ? 'Trusted CA Store' : '可信CA证书库');
   updateText('heroTitle', isEn ? 'Certificate Settings' : '证书管理');
   updateText('statusHeader', isEn ? 'Status' : '状态');
-  updateText('transparencyStatus', isEn ? 'Current state cannot be verified.' : '当前状态无法核验。');
+  updateText('transparencyStatus', isEn
+    ? 'Build provenance attested by GitHub Attestations'
+    : '构建来源由 GitHub Attestations 证明');
   updateText('transparencyDetail', isEn
-    ? 'JavaScript and WebCrypto are required to verify the Sigstore bundle.'
-    : '需要 JavaScript 与 WebCrypto 才能核验 Sigstore bundle。');
-  updateText('attestationLink', isEn ? 'Download GitHub attestation bundle' : 'GitHub Attestation bundle 下载');
+    ? 'Checking build provenance and certificate bundle…'
+    : '正在检查构建凭证与证书库产物…');
+  updateText('attestationLink', isEn ? 'GitHub Attestations' : 'GitHub Attestations');
+  updateText('checksumsLink', 'SHA256SUMS');
   updateText('evidenceLink', isEn ? 'Build evidence evidence.json' : '构建证据 evidence.json');
-  updateText('libraryLink', isEn ? 'Per-certificate digests library.sha256' : '逐证书摘要 library.sha256');
-  updateText('runLink', isEn ? 'Workflow run' : '工作流运行记录');
   updateText('downloadHeader', isEn ? 'Certificate Bundle Downloads' : '证书聚合下载');
   updateText('chainHeader', isEn ? 'Certificate Chain Diagnostics' : '证书链检测');
   updateText('searchHeader', isEn ? 'Search Certificates' : '搜索证书');
@@ -114,8 +115,8 @@ function setLanguage(lang) {
   translateCardDetails(lang);
   updateDownloadButtonsLang();
 
-  if (typeof window.renderTransparencyStatus === 'function') {
-    window.renderTransparencyStatus();
+  if (typeof window.renderTransparencyCheck === 'function') {
+    window.renderTransparencyCheck();
   }
 
   if (typeof window.rerenderActiveResults === 'function') {
@@ -135,15 +136,15 @@ function translateFooter(lang) {
 
   while (footerEl.firstChild) { footerEl.removeChild(footerEl.firstChild); }
   if (lang === 'en') {
-    footerEl.appendChild(document.createTextNode('This project only aggregates and stores publicly available CA certificates and makes no guarantees regarding their currency or authenticity.'));
+    footerEl.appendChild(document.createTextNode('This project collects and stores publicly available CA certificates; authoritative upstream sources remain responsible for their validity.'));
     footerEl.appendChild(document.createElement('br'));
-    footerEl.appendChild(document.createTextNode('Importing CA certificates of unknown origin may expose your device to risks, including but not limited to network traffic interception.'));
+    footerEl.appendChild(document.createTextNode('Importing CA certificates of unknown origin or using an outdated list may expose your device to risks, including network traffic interception.'));
     footerEl.appendChild(document.createElement('br'));
     footerEl.appendChild(document.createTextNode('Page design \u00A9 '));
   } else {
-    footerEl.appendChild(document.createTextNode('该项目仅收集和存储来自网络上公开的CA证书，不对其即时性和真实性做出保证。'));
+    footerEl.appendChild(document.createTextNode('本项目收集并存储公开的 CA 证书，由各权威上游来源对其有效性负责。'));
     footerEl.appendChild(document.createElement('br'));
-    footerEl.appendChild(document.createTextNode('导入未知来源的CA证书可能会使您的设备陷入风险，包括但不限于网络流量被监视等。'));
+    footerEl.appendChild(document.createTextNode('导入未知来源的 CA 证书或使用过期的证书列表可能带来安全风险，包括但不限于网络流量被监视。'));
     footerEl.appendChild(document.createElement('br'));
     footerEl.appendChild(document.createTextNode('页面设计版权所有 \u00A9 '));
   }

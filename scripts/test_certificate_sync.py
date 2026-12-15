@@ -46,12 +46,12 @@ from cacert_sync import builder as builder_module  # noqa: E402
 from cacert_sync.models import CertificateIdentity, SourceResult  # noqa: E402
 from cacert_sync.provenance import (  # noqa: E402
     EvidenceRecorder,
+    build_evidence_document,
     canonical_digest,
     collect_artifacts,
     library_digest,
     sha256_hex,
     write_evidence,
-    build_evidence_document,
 )
 from cacert_sync.renderer import PageRenderer, validate_html401_transitional  # noqa: E402
 from cacert_sync.revocation import RevocationStore, _verify_pkcs7_signature, parse_windows_authroot_disabled_hashes, parse_windows_stl_hashes, verify_and_extract_cab_stl, verify_and_extract_cab_stl_details  # noqa: E402
@@ -65,7 +65,6 @@ from cacert_sync.sources import (
 from cacert_sync.trust import TrustPolicy, TrustStoreError  # noqa: E402
 from update_action_schedule import update_schedule  # noqa: E402
 from sync_certificates import run_audit_only  # noqa: E402
-from degraded_retry import after_build, clear_state, due, load_state, set_retry_cron  # noqa: E402
 
 
 def _make_root_cert(
@@ -417,6 +416,27 @@ class SecurityRegressionTests(unittest.TestCase):
             text = workflow.read_text(encoding="utf-8")
             self.assertIn("- cron: '4 16 10 6 *'", text)
 
+    def test_update_action_schedule_rejects_a_due_or_past_fire_time(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workflow = Path(tmp) / "workflow.yml"
+            workflow.write_text(
+                "on:\n  schedule:\n    - cron: '4 16 15 6,12 *'\n",
+                encoding="utf-8",
+            )
+            # The cron has no year field: writing an already-fired month/day
+            # silently postpones the next run by a full year.
+            now = datetime.datetime(2027, 6, 10, 16, 5, tzinfo=datetime.timezone.utc)
+            with self.assertRaises(ValueError):
+                update_schedule(workflow, datetime.date(2027, 6, 10), now=now)
+
+            # A fire time inside the lead window is already unreliable.
+            soon = datetime.datetime(2027, 6, 10, 16, 2, tzinfo=datetime.timezone.utc)
+            with self.assertRaises(ValueError):
+                update_schedule(workflow, datetime.date(2027, 6, 10), now=soon)
+
+            cron = update_schedule(workflow, datetime.date(2027, 6, 11), now=now)
+            self.assertEqual(cron, "4 16 11 6 *")
+
     def test_builder_emits_provenance_and_passes_offline_audit(self) -> None:
         cab_path = ROOT_DIR / "certs" / "all" / "authrootstl.cab"
         if not cab_path.exists():
@@ -487,6 +507,7 @@ class SecurityRegressionTests(unittest.TestCase):
             with mock.patch.object(builder_module, "fetch_mozilla_certdata", return_value=mozilla_result), \
                  mock.patch.object(builder_module, "fetch_chrome_root_store", return_value=chrome_result), \
                  mock.patch.object(builder_module, "fetch_windows_authroot_certs", return_value=windows_result), \
+                 mock.patch.object(builder_module, "resolve_all", return_value=({}, {})), \
                  mock.patch.object(builder_module, "http_get_bytes", return_value=cab_bytes), \
                  mock.patch.object(RevocationStore, "sync_from_upstreams", fake_sync):
                 summary = builder.run(now=datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc))
@@ -507,70 +528,56 @@ class SecurityRegressionTests(unittest.TestCase):
             )
             self.assertEqual(run_audit_only(root), 0)
 
-    def test_degraded_build_retry_is_one_shot(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            provenance = root / "certs" / "provenance"
-            provenance.mkdir(parents=True)
-            evidence_path = provenance / "evidence.json"
-            evidence_path.write_text(
-                json.dumps(
-                    {
-                        "build": {
-                            "revocation_degraded": True,
-                            "revocation_errors": ["onecrl: timeout"],
-                            "run_url": "https://github.com/example/actions/runs/1",
-                        }
-                    }
-                ),
-                encoding="utf-8",
+    def test_revocation_evidence_follows_verification_not_new_rows(self) -> None:
+        from cacert_sync.provenance import EVIDENCE
+
+        digests = {
+            "onecrl": {"url": "u1", "sha256": "0" * 64, "bytes": 1},
+            "ccadb_removed": {"url": "u2", "sha256": "1" * 64, "bytes": 1},
+            "ccadb_all_v4": {"url": "u3", "sha256": "2" * 64, "bytes": 1},
+            "windows_disallowed": {"url": "u4", "sha256": "3" * 64, "bytes": 1},
+        }
+        stats = {
+            "onecrl_added": 0,
+            "ccadb_added": 0,
+            "ccadb_v4_revoked_added": 0,
+            "windows_disallowed_added": 9,
+            "onecrl_signature_verified": True,
+            "ccadb_counts": {"ok": True},
+            "ccadb_all_records_counts": {"ok": True},
+            "source_digests": digests,
+        }
+        EVIDENCE.reset()
+        try:
+            EVIDENCE.record_verification(
+                "onecrl_signature", {"verified": True, "signer_id": "onecrl_202402"}
             )
-
-            first = after_build(root, retry=False, evidence_path=evidence_path)
-            self.assertTrue(first["scheduled"])
-            self.assertFalse(first["create_issue"])
-            state = load_state(root)
-            self.assertIsNotNone(state)
-            self.assertEqual(state["attempt"], 1)
-            self.assertFalse(due(root, force=False)["retry"])
-
-            state["retry_at"] = "2000-01-01T00:00:00Z"
-            (root / ".github" / "degraded-retry.json").write_text(
-                json.dumps(state), encoding="utf-8"
+            EVIDENCE.record_verification(
+                "windows_disallowed",
+                {flag: True for flag in builder_module.WINDOWS_VERIFICATION_FLAGS},
             )
-            self.assertTrue(due(root, force=False)["retry"])
-
-            second = after_build(root, retry=True, evidence_path=evidence_path)
-            self.assertTrue(second["create_issue"])
-            self.assertIsNone(load_state(root))
-
-            after_build(root, retry=False, evidence_path=evidence_path)
-            self.assertIsNotNone(load_state(root))
-            healthy = {
-                "build": {
-                    "revocation_degraded": False,
-                    "revocation_errors": [],
-                    "run_url": "https://github.com/example/actions/runs/2",
-                }
+            entries = {
+                entry["id"]: entry
+                for entry in builder_module._revocation_evidence(stats)
             }
-            evidence_path.write_text(json.dumps(healthy), encoding="utf-8")
-            cleared = after_build(root, retry=False, evidence_path=evidence_path)
-            self.assertTrue(cleared["cleared"])
-            self.assertIsNone(load_state(root))
-            self.assertFalse(clear_state(root))
 
-    def test_degraded_retry_rewrites_exact_cron(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            workflow = Path(tmp) / "workflow.yml"
-            workflow.write_text(
-                "on:\n  schedule:\n    - cron: '4 16 4 6 *'\n"
-                "  workflow_dispatch:\n",
-                encoding="utf-8",
+            self.assertEqual(set(entries), set(digests))
+            # A steady-state build adds zero rows but every source is still
+            # verified, so `ok` must not be derived from "added" counts.
+            self.assertTrue(all(entry["ok"] for entry in entries.values()))
+            self.assertEqual(
+                entries["onecrl"]["signature"]["signer_id"], "onecrl_202402"
             )
-            target = datetime.datetime(2027, 6, 10, 4, 5, 30, tzinfo=datetime.timezone.utc)
-            self.assertTrue(set_retry_cron(workflow, target))
-            text = workflow.read_text(encoding="utf-8")
-            self.assertIn("- cron: '5 4 10 6 *'", text)
+
+            stats["ccadb_counts"] = {"ok": False}
+            downgraded = {
+                entry["id"]: entry
+                for entry in builder_module._revocation_evidence(stats)
+            }
+            self.assertFalse(downgraded["ccadb_removed"]["ok"])
+            self.assertTrue(downgraded["ccadb_all_v4"]["ok"])
+        finally:
+            EVIDENCE.reset()
 
     def test_workflow_requires_signed_commits_and_attestations(self) -> None:
         workflow = (ROOT_DIR / ".github" / "workflows" / "sync-certificates.yml").read_text(
@@ -580,40 +587,40 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("attestations: write", workflow)
         self.assertIn("actions/attest-build-provenance@v2", workflow)
         self.assertIn("certs/provenance/evidence.json", workflow)
+        self.assertNotIn("certs/provenance/import-manifest.json", workflow)
+        self.assertNotIn("certs/provenance/inputs.json", workflow)
+        self.assertNotIn("certs/provenance/library.sha256", workflow)
+        self.assertNotIn("certs/provenance/evidence.sha256", workflow)
+        self.assertIn("timestamp_manifest.py", workflow)
+        timestamp_script = (ROOT_DIR / "scripts" / "timestamp_manifest.py").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("timestamp.digicert.com", timestamp_script)
+        self.assertIn("Certificate-Count", workflow)
+        self.assertIn("Evidence-SHA256", workflow)
+        self.assertIn("RFC3161-Timestamp-SHA256", workflow)
         self.assertEqual(workflow.count("- cron:"), 1)
         self.assertNotIn("*/15", workflow)
         self.assertNotIn("*/3", workflow)
-        self.assertIn("issues: write", workflow)
-        self.assertIn("degraded_retry.py", workflow)
-        self.assertIn(".github/degraded-retry.json", workflow)
-        self.assertIn("degraded-retry in:title", workflow)
+        self.assertNotIn("degraded_retry.py", workflow)
+        self.assertNotIn(".github/degraded-retry.json", workflow)
+        self.assertNotIn("sigstore-verify.min.js", workflow)
         self.assertIn("certs/provenance/attestation-url.txt", workflow)
         self.assertIn("certs/provenance/attestation/build.json", workflow)
         self.assertIn("steps.attest.outputs.attestation-id", workflow)
         self.assertIn("steps.attest.outputs.bundle-path", workflow)
         self.assertNotIn("api.github.com", workflow)
-        self.assertIn("COMMIT_SIGNING_KEY", workflow)
-        self.assertIn("git commit -S", workflow)
-        self.assertNotIn("git commit -m", workflow)
+        self.assertIn('git config --global user.name "github-actions[bot]"', workflow)
+        self.assertIn("git commit \\", workflow)
+        self.assertNotIn("git commit -S", workflow)
+        self.assertNotIn("COMMIT_SIGNING_KEY", workflow)
         source = (ROOT_DIR / "templates" / "assets" / "ios6-settings.src.js").read_text(
             encoding="utf-8"
         )
         self.assertNotIn("api.github.com", source)
         self.assertNotIn("raw.githubusercontent.com", source)
-        self.assertIn("attestation-url.txt", source)
-        self.assertIn("SigstoreVerifier", source)
-        self.assertIn("verifyArtifact", source)
-        self.assertIn("https://token.actions.githubusercontent.com", source)
-        self.assertIn("sync-certificates.yml@refs/heads/main", source)
-        self.assertIn("tuf-repo-cdn.sigstore.dev", source)
-        self.assertIn("根证书来源可经受透明计算检验。", source)
-        self.assertIn("当前状态无法核验。", source)
-        action = (
-            ROOT_DIR / ".github" / "actions" / "configure-signed-commits" / "action.yml"
-        ).read_text(encoding="utf-8")
-        self.assertIn("commit.gpgsign true", action)
-        self.assertIn("gpg.format ssh", action)
-        self.assertIn("commit_signing_key.pub", action)
+        self.assertNotIn("SigstoreVerifier", source)
+        self.assertNotIn("tuf-repo-cdn.sigstore.dev", source)
 
     def test_provenance_evidence_is_tamper_evident(self) -> None:
         cert, _ = _make_root_cert("Evidence Fixture", serial=904)
@@ -662,7 +669,7 @@ class SecurityRegressionTests(unittest.TestCase):
             recorded_digest = payload.pop("evidence_digest")
             self.assertEqual(recorded_digest, "sha256:" + canonical_digest(payload))
             self.assertEqual(
-                (certs_dir / "provenance" / "evidence.sha256").read_text(encoding="utf-8").split()[0],
+                info["evidence_sha256"],
                 sha256_hex(Path(info["evidence_path"]).read_bytes()),
             )
 
@@ -1071,21 +1078,23 @@ class SecurityRegressionTests(unittest.TestCase):
 
         html_text = out_html.read_text(encoding="utf-8")
         js_text = out_js.read_text(encoding="utf-8")
-        self.assertIn('id="transparencyStatus">当前状态无法核验。</span>', html_text)
+        self.assertIn('id="transparencyStatus">构建来源由 GitHub Attestations 证明</span>', html_text)
         self.assertIn('class="ios-group-header js-only" id="searchHeader"', html_text)
         self.assertIn('id="attestationLink"', html_text)
+        self.assertIn('id="checksumsLink"', html_text)
         self.assertIn('id="evidenceLink"', html_text)
-        self.assertIn('id="libraryLink"', html_text)
-        self.assertIn('id="runLink"', html_text)
         for removed_id in (
             'id="sumsLink"',
             'id="evidenceDigestLink"',
             'id="commitLink"',
             'id="attestationPageLink"',
+            'id="manifestLink"',
+            'id="timestampLink"',
+            'id="runLink"',
         ):
             self.assertNotIn(removed_id, html_text)
         self.assertIn(
-            "connect-src &#x27;self&#x27; https://tuf-repo-cdn.sigstore.dev https://direct1.example.test https://direct2.example.test https://probe1.example.test https://probe2.example.test;",
+            "connect-src &#x27;self&#x27; https://direct1.example.test https://direct2.example.test https://probe1.example.test https://probe2.example.test;",
             html_text,
         )
         self.assertIn('action="https://probe1.example.test/chain"', html_text)
@@ -1133,10 +1142,10 @@ class SecurityRegressionTests(unittest.TestCase):
         c_rev, _ = _make_root_cert("CCADB Revoked", serial=22)
         c_dis, _ = _make_root_cert("CCADB All Distrusted", serial=23)
         csv_text = "\n".join([
-            '"CA Owner","Revocation Status","Apple Status","Chrome Status","Microsoft Status","Mozilla Status","TLS Capable","Code Signing Capable","S/MIME Capable","SHA-256 Fingerprint"',
-            f'"CA1","Not Revoked","Included","Included","Included","Included","True","False","True","{c_ok.sha256.upper()}"',
-            f'"CA2","Revoked","Included","Removed","Included","Removed","True","False","False","{c_rev.sha256.upper()}"',
-            f'"CA3","Not Revoked","Distrusted","Distrusted","Removed","Removed","False","False","False","{c_dis.sha256.upper()}"',
+            '"CCADBUniqueID","CA Owner","CertificateRecordType","Revocation Status","Apple Status","Chrome Status","Microsoft Status","Mozilla Status","TLS Capable","Code Signing Capable","S/MIME Capable","SHA-256 Fingerprint"',
+            f'"A1","CA1","Root Certificate","Not Revoked","Included","Included","Included","Included","True","False","True","{c_ok.sha256.upper()}"',
+            f'"A2","CA2","Root Certificate","Revoked","Included","Removed","Included","Removed","True","False","False","{c_rev.sha256.upper()}"',
+            f'"A3","CA3","Root Certificate","Not Revoked","Not Trusted","Removed","Removed","Removed","False","False","False","{c_dis.sha256.upper()}"',
         ])
         store = RevocationStore()
         rev_cnt, purp_cnt = store.load_ccadb_all_records_v4(csv_text)
@@ -1146,6 +1155,16 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertTrue(store.is_revoked(c_rev)[0])
         self.assertTrue(store.is_revoked(c_dis)[0])
         self.assertEqual(store.ccadb_purposes_by_sha256[c_ok.sha256], {"tls", "email"})
+
+    def test_all_distrust_does_not_blacklist_intermediates(self) -> None:
+        c_int, _ = _make_root_cert("CCADB Untrusted Intermediate", serial=24)
+        csv_text = "\n".join([
+            '"CCADBUniqueID","CertificateRecordType","Revocation Status","Apple Status","Chrome Status","Microsoft Status","Mozilla Status","TLS Capable","Code Signing Capable","S/MIME Capable","SHA-256 Fingerprint"',
+            f'"A1","Intermediate Certificate","Not Revoked","Not Trusted","Not Trusted","Not Trusted","Not Trusted","False","False","False","{c_int.sha256.upper()}"',
+        ])
+        store = RevocationStore()
+        store.load_ccadb_all_records_v4(csv_text)
+        self.assertFalse(store.is_revoked(c_int)[0])
 
     def test_option_a_multi_source_policy_and_emudhra_block(self) -> None:
         c_win_only, _ = _make_root_cert("Windows Retired In Moz", serial=31)
@@ -1165,10 +1184,10 @@ class SecurityRegressionTests(unittest.TestCase):
                 "windows": SourceResult("windows_authroot", [c_win_only, c_revoked], True),
             },
         )
-        # Option A: Mozilla-removed root still actively trusted in Windows is kept
+        # Mozilla/CCADB-removed root must stay blocked even if Windows still lists it
         dec_win = policy.evaluate(c_win_only)
-        self.assertTrue(dec_win.trusted, dec_win.reason)
-        self.assertIn("windows", dec_win.sources)
+        self.assertFalse(dec_win.trusted)
+        self.assertIn("mozilla_removed", dec_win.reason)
         # Hard revocation / overrides block across ALL sources including Windows
         dec_rev = policy.evaluate(c_revoked)
         self.assertFalse(dec_rev.trusted)

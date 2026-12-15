@@ -21,6 +21,15 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from .models import CertificateIdentity
+from .ccadb import (
+    cache_is_fresh,
+    compare_sets,
+    fetch_ccadb_total,
+    load_total_cache,
+    save_total_cache,
+)
+from .revisions import resolve_all
+from .pinning import urls_for
 from .provenance import (
     EVIDENCE,
     build_evidence_document,
@@ -29,7 +38,6 @@ from .provenance import (
     github_build_info,
     library_digest,
     write_evidence,
-    write_library_manifest,
 )
 from .renderer import PageRenderer, validate_html401_transitional
 from .revocation import (
@@ -452,6 +460,41 @@ def _source_evidence(
     return entry
 
 
+REVOCATION_VERIFICATION_KEYS = {"onecrl": "onecrl_signature"}
+WINDOWS_VERIFICATION_FLAGS = (
+    "message_digest_verified",
+    "signature_verified",
+    "chain_verified",
+    "anchor_verified",
+    "microsoft_organization_verified",
+)
+
+
+def _revocation_source_ok(
+    key: str,
+    rev_stats: Dict[str, object],
+    verifications: Dict[str, object],
+) -> bool:
+    """Derive ``ok`` from what was verified, not from newly added rows.
+
+    "Added" counts are zero on every steady-state build, so deriving ``ok``
+    from them reported a healthy OneCRL/CCADB as failed while ``completeness``
+    said the opposite.
+    """
+    if key == "onecrl":
+        return bool(rev_stats.get("onecrl_signature_verified", False))
+    if key == "ccadb_removed":
+        return bool((rev_stats.get("ccadb_counts") or {}).get("ok", False))
+    if key == "ccadb_all_v4":
+        return bool(
+            (rev_stats.get("ccadb_all_records_counts") or {}).get("ok", False)
+        )
+    if key == "windows_disallowed":
+        details = verifications.get("windows_disallowed") or {}
+        return all(bool(details.get(flag)) for flag in WINDOWS_VERIFICATION_FLAGS)
+    return False
+
+
 def _revocation_evidence(
     rev_stats: Dict[str, object],
 ) -> List[Dict[str, object]]:
@@ -470,20 +513,22 @@ def _revocation_evidence(
         if not isinstance(info, dict):
             continue
         label, count_key = labels.get(key, (key, ""))
+        added = rev_stats.get(count_key, 0) if count_key else 0
+        signature = verifications.get(REVOCATION_VERIFICATION_KEYS.get(key, key))
         entry: Dict[str, object] = {
             "id": key,
             "label": label,
             "role": "revocation",
-            "ok": True,
+            "ok": _revocation_source_ok(key, rev_stats, verifications),
             "metadata": {
                 "url": info.get("url", ""),
                 "sha256": info.get("sha256", ""),
                 "bytes": info.get("bytes", 0),
-                "entries_added": rev_stats.get(count_key, 0) if count_key else 0,
+                "entries_added": added,
             },
         }
-        if key == "windows_disallowed" and key in verifications:
-            entry["signature"] = verifications[key]
+        if signature:
+            entry["signature"] = signature
         entries.append(entry)
     return entries
 
@@ -508,6 +553,11 @@ class CertificateSyncBuilder:
         probe_endpoints: Optional[Sequence[str]] = None,
         direct_api_origin: str = "https://a2z.tools",
         direct_apis: Optional[Sequence[Dict[str, str]]] = None,
+        onecrl_metadata_url: Optional[str] = None,
+        onecrl_collection: str = "security-state/onecrl",
+        onecrl_root_sha256: str = "",
+        revisions: Optional[Dict[str, str]] = None,
+        ccadb_total_url: Optional[str] = None,
     ) -> None:
         self.root_dir = root_dir
         self.mozilla_urls = mozilla_urls
@@ -524,6 +574,11 @@ class CertificateSyncBuilder:
         self.probe_endpoints = list(probe_endpoints) if probe_endpoints is not None else None
         self.direct_api_origin = direct_api_origin
         self.direct_apis = list(direct_apis) if direct_apis is not None else None
+        self.onecrl_metadata_url = onecrl_metadata_url
+        self.onecrl_collection = onecrl_collection
+        self.onecrl_root_sha256 = onecrl_root_sha256
+        self.revisions = dict(revisions or {})
+        self.ccadb_total_url = ccadb_total_url
 
     def run(
         self,
@@ -533,6 +588,22 @@ class CertificateSyncBuilder:
     ) -> Dict[str, object]:
         utc_now = now or datetime.datetime.now(datetime.timezone.utc)
         EVIDENCE.reset()
+
+        # Resolve the latest upstream revision for this build. The resolved
+        # value is recorded in evidence.json; config constants only seed
+        # offline fallbacks.
+        resolved, resolve_failures = resolve_all(
+            self.revisions, include_apple=bool(self.apple_tarball_url)
+        )
+        if resolve_failures:
+            logger.warning(f"部分上游 revision 解析失败，已回退 seed: {resolve_failures}")
+        effective: Dict[str, str] = {}
+        for source, entry in list(resolved.items()):
+            entry = dict(entry)
+            entry["source"] = source
+            resolved[source] = entry
+            if entry.get("revision"):
+                effective[source] = entry["revision"]
         blacklist_path = self.root_dir / "blacklist.txt"
         overrides_path = self.root_dir / "revoked-overrides.txt"
         template_path = self.root_dir / "templates" / "index.html"
@@ -547,7 +618,10 @@ class CertificateSyncBuilder:
             local_cab = self.root_dir / "certs" / "all" / "authrootstl.cab"
             try:
                 downloaded = http_get_bytes(
-                    self.windows_authroot_url, timeout=30, max_bytes=10_000_000
+                    self.windows_authroot_url,
+                    timeout=30,
+                    max_bytes=10_000_000,
+                    snapshot="windows_authroot",
                 )
             except Exception as download_exc:
                 logger.warning(f"AuthRoot CAB 下载失败，尝试本地回退: {download_exc}")
@@ -577,6 +651,29 @@ class CertificateSyncBuilder:
                 authroot_cab_bytes = downloaded
 
         # 2. Unconditionally sync revocations at the start of every build
+        ccadb_expected_total: Optional[int] = None
+        ccadb_total_source = ""
+        if self.ccadb_total_url:
+            cache_path = self.root_dir / ".github" / "ccadb-total.json"
+            cached = load_total_cache(cache_path)
+            if cache_is_fresh(cached, hours=1):
+                ccadb_expected_total = int(cached["total_records"])
+                ccadb_total_source = "cache"
+                logger.info(f"CCADB 记录数来自缓存: {ccadb_expected_total}")
+            else:
+                try:
+                    ccadb_total_info = fetch_ccadb_total(self.ccadb_total_url)
+                    ccadb_expected_total = int(ccadb_total_info["total_records"])
+                    ccadb_total_source = "api"
+                    save_total_cache(
+                        cache_path,
+                        ccadb_total_info,
+                        utc_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    )
+                    logger.info(f"CCADB 上游记录数: {ccadb_expected_total}")
+                except Exception as exc:
+                    logger.warning(f"CCADB 记录数读取失败（快照仍做行数/唯一性校验）: {exc}")
+
         rev_store = RevocationStore()
         rev_stats = rev_store.sync_from_upstreams(
             blacklist_path=blacklist_path,
@@ -590,6 +687,10 @@ class CertificateSyncBuilder:
             windows_authroot_fallback_path=self.root_dir / "certs" / "all" / "authrootstl.cab",
             now=utc_now,
             allow_stale=allow_stale_revocations,
+            onecrl_metadata_url=self.onecrl_metadata_url,
+            onecrl_collection=self.onecrl_collection,
+            onecrl_root_sha256=self.onecrl_root_sha256,
+            ccadb_expected_total=ccadb_expected_total,
         )
         logger.info(f"吊销列表同步完成: {rev_stats}")
         for verification_key, verification_details in rev_store.last_verifications.items():
@@ -599,9 +700,19 @@ class CertificateSyncBuilder:
             rev_stats.setdefault("errors", []).append("windows_authroot: local CAB fallback used")
 
         # 3. Fetch authoritative trust stores (Mozilla & Chrome primary fail-closed; Windows & Apple secondary)
-        mozilla_res = fetch_mozilla_certdata(self.mozilla_urls, now=utc_now)
+        mozilla_revision = effective.get("mozilla_nss") or self.revisions.get("mozilla_nss", "")
+        chrome_revision = effective.get("chrome_root_store") or self.revisions.get("chrome_root_store", "")
+        mozilla_res = fetch_mozilla_certdata(
+            list(urls_for("mozilla_nss", mozilla_revision)),
+            now=utc_now,
+            revision=mozilla_revision,
+        )
+        chrome_urls = list(urls_for("chrome_root_store", chrome_revision))
         chrome_res = fetch_chrome_root_store(
-            self.chrome_textproto_url, self.chrome_certs_url, now=utc_now
+            [url for url in chrome_urls if "root_store.textproto" in url],
+            [url for url in chrome_urls if "root_store.certs" in url],
+            now=utc_now,
+            revision=chrome_revision,
         )
 
         known_by_sha1: Dict[str, CertificateIdentity] = {}
@@ -621,14 +732,30 @@ class CertificateSyncBuilder:
             if win_res.ok:
                 for cert in win_res.certs:
                     known_by_sha1.setdefault(cert.sha1, cert)
+                cdn_errors = int(win_res.metadata.get("cdn_errors") or 0)
+                if cdn_errors:
+                    rev_stats["degraded"] = True
+                    rev_stats.setdefault("errors", []).append(
+                        f"windows_authroot: {cdn_errors} certificate downloads failed"
+                    )
             else:
                 logger.warning(f"Windows AuthRoot 同步失败（跳过增量）: {win_res.error}")
+                rev_stats["degraded"] = True
+                rev_stats.setdefault("errors", []).append(
+                    f"windows_authroot: {win_res.error}"
+                )
 
         if self.apple_tarball_url:
-            apple_res = fetch_apple_root_store(self.apple_tarball_url)
+            apple_revision = effective.get("apple_root_store") or self.revisions.get("apple_root_store", "")
+            apple_res = fetch_apple_root_store(
+                urls_for("apple_root_store", apple_revision)[0],
+                revision=apple_revision,
+            )
             secondary_sources["apple"] = apple_res
             if not apple_res.ok:
                 logger.warning(f"Apple Root Store 同步失败（跳过增量）: {apple_res.error}")
+                rev_stats["degraded"] = True
+                rev_stats.setdefault("errors", []).append(f"apple_root_store: {apple_res.error}")
 
         policy = TrustPolicy(
             mozilla_result=mozilla_res,
@@ -767,29 +894,91 @@ class CertificateSyncBuilder:
             # The page's own scripts and styles are part of the trust surface:
             # a modified verifier could simply lie. Publish their digests too.
             sync_template_assets(self.root_dir)
+            required_assets = [
+                "assets/ios6-settings.js",
+                "assets/ios6-lang.js",
+                "assets/ios6-legacy-polyfills.js",
+                "assets/ios6-settings.css",
+                "assets/vendor/xslt-polyfill.min.js",
+                "assets/transparency-ok.svg",
+                "assets/transparency-fail.svg",
+                "assets/transparency-checking.svg",
+                "assets/status-update.svg",
+                "blacklist.txt",
+                "authroot-disabled.txt",
+            ]
+            missing_assets = [
+                path for path in required_assets if not (self.root_dir / path).is_file()
+            ]
+            if missing_assets:
+                raise BuildAuditError(
+                    "required published assets are missing: " + ", ".join(missing_assets)
+                )
             artifacts.extend(
                 collect_named_artifacts(
                     self.root_dir,
-                    [
-                        "assets/ios6-settings.js",
-                        "assets/ios6-lang.js",
-                        "assets/ios6-legacy-polyfills.js",
-                        "assets/ios6-settings.css",
-                        "assets/vendor/xslt-polyfill.min.js",
-                        "assets/vendor/sigstore-verify.min.js",
-                        "assets/transparency-ok.svg",
-                        "assets/transparency-fail.svg",
-                        "assets/transparency-checking.svg",
-                        "assets/status-update.svg",
-                    ],
+                    required_assets,
                 )
             )
             artifacts.sort(key=lambda item: item["path"])
+
+            # Bidirectional set equality: every accepted certificate must be on
+            # disk, and nothing may appear on disk that the policy did not
+            # accept.  This catches silent filtering in either direction.
+            accepted_sha256 = {cert.sha256 for cert, _sources, _purposes in accepted}
+            staged_sha256 = set()
+            for path in stage_certs.glob("*.crt"):
+                try:
+                    staged_sha256.add(CertificateIdentity.from_pem(path.read_bytes()).sha256)
+                except Exception as exc:
+                    raise BuildAuditError(
+                        f"staged certificate is not parseable: {path.name}: {exc}"
+                    ) from exc
+            set_equality = compare_sets("published", accepted_sha256, staged_sha256)
+            if not set_equality.ok:
+                raise BuildAuditError(
+                    "发布集合与策略结果不一致: "
+                    f"missing={list(set_equality.missing)[:3]} "
+                    f"extra={list(set_equality.extra)[:3]}"
+                )
+
             build_info = github_build_info(self.root_dir)
             build_info["revocation_degraded"] = bool(rev_stats.get("degraded"))
             build_info["revocation_errors"] = [
                 str(error) for error in rev_stats.get("errors", [])
             ]
+            build_info["pinned_revisions"] = dict(effective)
+            build_info["upstream_revisions"] = resolved
+            build_info["revision_resolution_failures"] = resolve_failures
+            completeness = {
+                "set_equality_ok": set_equality.ok,
+                "accepted": len(accepted_sha256),
+                "published": len(staged_sha256),
+                "ccadb_removed_ok": bool(
+                    (rev_stats.get("ccadb_counts") or {}).get("ok", False)
+                ),
+                "ccadb_all_records_ok": bool(
+                    (rev_stats.get("ccadb_all_records_counts") or {}).get("ok", False)
+                ),
+                "onecrl_signature_verified": bool(
+                    rev_stats.get("onecrl_signature_verified", False)
+                ),
+                "ccadb_expected_total": ccadb_expected_total,
+                "ccadb_expected_total_source": ccadb_total_source,
+                "revision_resolution_ok": not any(
+                    source in resolve_failures
+                    or resolved.get(source, {}).get("resolved_from") == "seed"
+                    for source in ("mozilla_nss", "chrome_root_store")
+                )
+                and (
+                    not self.apple_tarball_url
+                    or (
+                        "apple_root_store" not in resolve_failures
+                        and resolved.get("apple_root_store", {}).get("resolved_from") != "seed"
+                    )
+                ),
+                "revision_resolution_failures": dict(resolve_failures),
+            }
             evidence_document = build_evidence_document(
                 build=build_info,
                 sources=evidence_sources,
@@ -798,15 +987,12 @@ class CertificateSyncBuilder:
                 recorder=EVIDENCE,
                 certificate_count=len(accepted),
                 generated_at=utc_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                set_equality=[set_equality.as_dict()],
+                completeness=completeness,
             )
             evidence_info = write_evidence(
                 evidence_document, stage_certs / "provenance"
             )
-            library_info = write_library_manifest(
-                stage_certs, stage_certs / "provenance"
-            )
-            if library_info["sha256"] != evidence_document["library"]["sha256"]:
-                raise BuildAuditError("library.sha256 与证据中的证书库摘要不一致")
             logger.info(
                 f"透明计算证据已生成: {evidence_info['evidence_sha256']} "
                 f"({len(artifacts)} artifacts)"

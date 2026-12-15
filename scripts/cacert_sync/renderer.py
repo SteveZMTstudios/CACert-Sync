@@ -7,7 +7,7 @@ import html
 import json
 import re
 from pathlib import Path
-from typing import Dict, Iterable, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from lxml import etree
 
@@ -156,6 +156,7 @@ class PageRenderer:
                     "validUntil": valid_until,
                     "file": cert_file_rel,
                     "fileName": f"{cert_stem}.crt",
+                    "size": len(cert.pem.encode("utf-8")),
                     "sha1": cert.sha1,
                     "sha256": cert.sha256,
                     "md5": cert.md5,
@@ -195,7 +196,7 @@ class PageRenderer:
         </div>"""
             )
 
-        connect_origins = ["'self'", "https://tuf-repo-cdn.sigstore.dev"]
+        connect_origins = ["'self'"]
         for api in self._direct_apis:
             if api["origin"] not in connect_origins:
                 connect_origins.append(api["origin"])

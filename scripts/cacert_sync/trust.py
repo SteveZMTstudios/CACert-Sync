@@ -83,10 +83,12 @@ class TrustPolicy:
                         pset.add("tls")
                 elif src_name == "chrome":
                     pset.add("tls")
-
-                ccadb_p = self._revocation_store.ccadb_purposes_by_sha256.get(cert.sha256)
-                if ccadb_p:
-                    pset.update(ccadb_p)
+                elif not pset:
+                    # Only fall back to CCADB capability hints when neither
+                    # Mozilla nor Chrome declared authoritative trust bits.
+                    ccadb_p = self._revocation_store.ccadb_purposes_by_sha256.get(cert.sha256)
+                    if ccadb_p:
+                        pset.update(ccadb_p)
 
     @property
     def candidate_certs(self) -> List[CertificateIdentity]:
@@ -108,11 +110,10 @@ class TrustPolicy:
         if revoked:
             return TrustDecision(False, rev_reason)
 
-        # Option A: if explicitly distrusted by Mozilla/Chrome, block unless another
-        # authoritative store (Windows/Apple) actively trusts it without revocation.
+        # Explicit distrust in Mozilla/Chrome blocks the root unconditionally:
+        # lagging secondary stores (Windows CTL / Apple) must not resurrect it.
         if cert.sha256 in self._explicitly_distrusted:
-            if not any(s in ("windows", "apple") for s in sources):
-                return TrustDecision(False, "explicitly_distrusted_by_trust_store")
+            return TrustDecision(False, "explicitly_distrusted_by_trust_store")
 
         if cert.sha256 not in self._whitelist:
             return TrustDecision(False, "not_in_trust_store_whitelist")

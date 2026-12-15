@@ -100,31 +100,15 @@ def _audit_provenance(root_dir: Path) -> list[str]:
         if actual_sums != expected_sums:
             failures.append("provenance: SHA256SUMS 与 artifacts 不一致")
 
-    library_path = evidence_path.parent / "library.sha256"
+    library_info = document.get("library") or {}
     expected_library_lines = [
         f"{sha256_hex(path.read_bytes())}  certs/{path.name}"
         for path in sorted((root_dir / "certs").glob("*.crt"))
         if path.is_file()
     ]
-    if not library_path.exists():
-        failures.append("provenance: 缺少 library.sha256")
-    else:
-        actual_library_lines = [
-            line.strip()
-            for line in library_path.read_text(encoding="utf-8").splitlines()
-            if line.strip()
-        ]
-        if actual_library_lines != expected_library_lines:
-            failures.append("provenance: library.sha256 与逐证书摘要不一致")
-
-    digest_path = evidence_path.parent / "evidence.sha256"
-    if not digest_path.exists():
-        failures.append("provenance: 缺少 evidence.sha256")
-    else:
-        recorded = digest_path.read_text(encoding="utf-8").strip().split()
-        actual_evidence_sha = sha256_hex(evidence_path.read_bytes())
-        if not recorded or recorded[0] != actual_evidence_sha:
-            failures.append("provenance: evidence.sha256 与 evidence.json 不一致")
+    actual_library_sha = sha256_hex("".join(line + "\n" for line in expected_library_lines).encode("utf-8"))
+    if library_info.get("count") != len(expected_library_lines) or library_info.get("sha256") != actual_library_sha:
+        failures.append("provenance: evidence.json library 摘要与逐证书摘要不一致")
     return failures
 
 
@@ -214,6 +198,11 @@ def main() -> int:
         probe_endpoints=config.CHAIN_PROBE_ENDPOINTS,
         direct_api_origin=config.CHAIN_PROBE_DIRECT_API_ORIGIN,
         direct_apis=config.CHAIN_PROBE_DIRECT_APIS,
+        onecrl_metadata_url=config.ONECRL_COLLECTION_URL,
+        onecrl_collection=config.ONECRL_COLLECTION,
+        onecrl_root_sha256=config.ONECRL_SIGNER_ROOT_SHA256,
+        revisions=config.PINNED_REVISIONS,
+        ccadb_total_url=config.CCADB_API_URL,
     )
 
     try:

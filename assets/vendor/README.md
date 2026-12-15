@@ -1,6 +1,6 @@
 # Vendored third-party assets
 
-## xslt-polyfill.min.js
+## xslt-polyfill.min.js (optional exception)
 
 - Source: https://github.com/mfreed7/xslt_polyfill
 - Package: `xslt-polyfill` on npm / cdnjs
@@ -14,24 +14,9 @@
 
 Used only by `certs/catalog.xml` when a browser no longer provides native
 XSLT (Chrome 158 removed it on 2026-11-17). Browsers with native XSLT keep
-using `catalog.xsl` directly and do not execute the script.
+using `catalog.xsl` directly and do not execute the script. This file is kept
+as an optional vendor exception and is not loaded by `index.html`.
 
 Update by downloading a newer pinned version from cdnjs, then updating the
 version and hash in this file.
-
-## sigstore-verify.min.js
-
-- Source: https://github.com/freedomofpress/sigstore-browser
-- Package: `@freedomofpress/sigstore-browser` 0.3.1
-- License: see `sigstore-verify.LICENSE`, `sigstore-crypto-browser.LICENSE`,
-  `sigstore-tuf-browser.LICENSE`
-- Built with:
-  `esbuild entry.js --bundle --format=iife --platform=browser --minify`
-  where `entry.js` imports `SigstoreVerifier` and `TrustedRootProvider` and
-  assigns them to `window`.
-- SHA-256:
-  A30A58C13BFB88BAFCEE0B5C7BEB66C1160D8556A81A0A969F19C5096D63F5CF
-- Size: 74,456 bytes
-- Used by `assets/ios6-settings.js` to verify the GitHub attestation bundle
-  in the browser against the Sigstore TUF root. It does not call GitHub APIs.
 

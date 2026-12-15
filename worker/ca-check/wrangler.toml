@@ -9,3 +9,11 @@ compatibility_flags = ["nodejs_compat"]
 # TRUSTICO_API_KEY
 # SSLTEST_API_KEY
 # CERTSPOTTER_API_KEY
+#
+# 可选：自动触发 GitHub Actions 同步（避免 60 天无活动禁用 schedule）：
+# GITHUB_DISPATCH_TOKEN  (fine-grained PAT，仅需本仓库 actions:write 权限)
+# GITHUB_REPO            (默认 SteveZMTstudios/CACert-Sync)
+# SYNC_MAX_AGE_DAYS      (默认 30，超过天数或到达 next-update.txt 即触发)
+
+[triggers]
+crons = ["0 3 * * *"]

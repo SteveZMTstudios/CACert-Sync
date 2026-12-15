@@ -25,7 +25,9 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.x509.oid import NameOID
 
+from . import ccadb
 from .models import CertificateIdentity
+from .provenance import EVIDENCE, utc_now_iso
 from .sources import http_get_bytes
 
 logger = logging.getLogger("ca-cert-sync")
@@ -421,13 +423,16 @@ def parse_windows_authroot_disabled_hashes(
                 if raw_value:
                     raw_filetime = _first_primitive(raw_value, 4, 8)
                     if raw_filetime is not None:
+                        raw_int = int.from_bytes(raw_filetime, "little")
+                        # 0x7FFF.../0xFFFF... are "never" sentinels, not corruption.
+                        if raw_int in (0x7FFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF):
+                            continue
                         try:
                             disabled_at = _windows_filetime(raw_filetime)
-                        except (OverflowError, ValueError):
-                            logger.warning(
-                                "Ignoring out-of-range AuthRoot FILETIME for %s", identifier
-                            )
-                            continue
+                        except (OverflowError, ValueError) as exc:
+                            raise ValueError(
+                                f"invalid AuthRoot FILETIME {raw_int:#x} for {identifier}"
+                            ) from exc
                         if disabled_at <= utc_now:
                             disabled.add(identifier)
                 continue
@@ -449,6 +454,10 @@ class RevocationStore:
         self.onecrl_issuer_serial: Set[Tuple[str, str]] = set()
         self.mozilla_removed_sha256: Set[str] = set()
         self.ccadb_purposes_by_sha256: Dict[str, Set[str]] = {}
+        # Raw CCADB rows kept for traceability (removal date, bug ids, CRL URLs).
+        self.ccadb_removed_rows: List[ccadb.RemovedRecord] = []
+        self.ccadb_all_records: List[ccadb.AllRecord] = []
+        self.last_counts: Dict[str, Dict[str, object]] = {}
         # AuthRoot FILETIME disables are a trust-source condition, not a CRL
         # revocation. Keep them out of blacklist.txt, but still reject them
         # while evaluating candidate roots.
@@ -468,126 +477,173 @@ class RevocationStore:
             + len(self.mozilla_removed_sha256)
         )
 
-    def load_file(self, path: Path) -> int:
-        """Load typed or legacy bare-hex revocation entries from a text file."""
+    def load_file(self, path: Path, strict: bool = False) -> int:
+        """Load typed or legacy bare-hex revocation entries from a text file.
+
+        With ``strict`` an entry that cannot be parsed is an error rather than
+        being skipped, so a truncated override line cannot silently disable an
+        emergency revocation.
+        """
         if not path.exists():
             return 0
         loaded = 0
-        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        invalid: List[str] = []
+        for raw_line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
             line = raw_line.split("#", 1)[0].strip()
             if not line:
                 continue
             if self._add_entry_line(line):
                 loaded += 1
+            else:
+                invalid.append(line)
+        if strict and invalid:
+            raise ValueError(
+                f"{path.name}: {len(invalid)} unparseable revocation lines, first: {invalid[0][:60]}"
+            )
         return loaded
 
     def _add_entry_line(self, line: str) -> bool:
-        lower = line.lower()
-        if lower.startswith("sha256:"):
-            h = _normalize_hex(line[7:])
-            if len(h) == 64:
-                self.sha256.add(h)
-                return True
-        elif lower.startswith("sha1:"):
-            h = _normalize_hex(line[5:])
-            if len(h) == 40:
-                self.sha1.add(h)
-                return True
-        elif lower.startswith("md5:"):
-            h = _normalize_hex(line[4:])
-            if len(h) == 32:
-                self.md5.add(h)
-                return True
-        elif lower.startswith("spki_sha256:"):
-            h = _normalize_hex(line[12:])
-            if len(h) == 64:
-                self.spki_sha256.add(h)
-                return True
-        elif lower.startswith("subject_spki_sha256:"):
-            h = _normalize_hex(line[20:])
-            if len(h) == 64:
-                self.subject_spki_sha256.add(h)
-                return True
-        elif lower.startswith("mozilla_removed:"):
-            h = _normalize_hex(line[16:])
-            if len(h) == 64:
-                self.mozilla_removed_sha256.add(h)
-                return True
-        elif lower.startswith("onecrl:"):
-            parts = line.split(":", 2)
-            if len(parts) == 3 and parts[1] and parts[2]:
-                serial_hex = _normalize_hex(parts[2]).lstrip("0") or "0"
-                self.onecrl_issuer_serial.add((parts[1], serial_hex))
-                return True
-        else:
-            h = _normalize_hex(line)
-            if len(h) == 64:
-                self.sha256.add(h)
-                return True
-            if len(h) == 40:
-                self.sha1.add(h)
-                return True
-            if len(h) == 32:
-                self.md5.add(h)
+
+        def _hex_field(raw: str, length: int) -> Optional[str]:
+            if not raw or not re.fullmatch(r"[0-9a-fA-F:\s]+", raw):
+                return None
+            h = _normalize_hex(raw)
+            return h if len(h) == length else None
+
+        if ":" in line:
+            prefix, _sep, rest = line.partition(":")
+            prefix = prefix.strip().lower()
+            if prefix == "sha256":
+                h = _hex_field(rest, 64)
+                if h:
+                    self.sha256.add(h)
+                    return True
+            elif prefix == "sha1":
+                h = _hex_field(rest, 40)
+                if h:
+                    self.sha1.add(h)
+                    return True
+            elif prefix == "md5":
+                h = _hex_field(rest, 32)
+                if h:
+                    self.md5.add(h)
+                    return True
+            elif prefix == "spki_sha256":
+                h = _hex_field(rest, 64)
+                if h:
+                    self.spki_sha256.add(h)
+                    return True
+            elif prefix == "subject_spki_sha256":
+                h = _hex_field(rest, 64)
+                if h:
+                    self.subject_spki_sha256.add(h)
+                    return True
+            elif prefix == "mozilla_removed":
+                h = _hex_field(rest, 64)
+                if h:
+                    self.mozilla_removed_sha256.add(h)
+                    return True
+            elif prefix == "onecrl":
+                parts = line.split(":", 2)
+                if len(parts) == 3 and parts[1].strip() and parts[2].strip():
+                    issuer_b64 = parts[1].strip()
+                    serial_raw = parts[2].strip()
+                    try:
+                        base64.b64decode(issuer_b64, validate=True)
+                    except Exception:
+                        return False
+                    if not re.fullmatch(r"[0-9a-fA-F:\s]+", serial_raw):
+                        return False
+                    serial_norm = _normalize_hex(serial_raw)
+                    if not serial_norm:
+                        return False
+                    serial_hex = serial_norm.lstrip("0") or "0"
+                    self.onecrl_issuer_serial.add((issuer_b64, serial_hex))
+                    return True
+            return False
+        for length, target in ((64, self.sha256), (40, self.sha1), (32, self.md5)):
+            h = _hex_field(line, length)
+            if h:
+                target.add(h)
                 return True
         return False
 
-    def load_ccadb_removed_csv(self, csv_text: str) -> int:
-        """Parse CCADB RemovedCACertificateReport CSV using header names."""
-        reader = csv.DictReader(io.StringIO(csv_text))
-        if not reader.fieldnames:
-            raise ValueError("CCADB Removed CSV has no header")
-        if "SHA-256 Fingerprint" not in reader.fieldnames:
-            raise ValueError("CCADB Removed CSV missing 'SHA-256 Fingerprint' column")
+    def load_ccadb_removed_csv(self, csv_text: str, expected_total: Optional[int] = None) -> int:
+        """Parse CCADB RemovedCACertificateReport CSV using header names.
 
+        ``expected_total`` is deliberately ignored here: the upstream
+        ``TotalRecords`` counter describes AllRecords, not this report.  The
+        only invariants that apply to this file are non-empty rows and unique
+        fingerprints.
+        """
+        rows, dropped = ccadb.parse_removed_csv_report(csv_text)
+        report = ccadb.count_report(
+            "ccadb_removed",
+            rows,
+            dropped_rows=dropped,
+            duplicates_forbidden=True,
+        )
+        self.last_counts["ccadb_removed"] = report.as_dict()
+        # Validate before mutating: a snapshot that fails its own invariants must
+        # not leave half of its entries applied to the revocation store.
+        ccadb.require_counts(report)
+
+        self.ccadb_removed_rows = list(rows)
         added = 0
-        for row in reader:
-            cert_sha256 = _normalize_hex(row.get("SHA-256 Fingerprint") or "")
-            if len(cert_sha256) == 64:
-                self.mozilla_removed_sha256.add(cert_sha256)
+        for row in rows:
+            if len(row.sha256) == 64:
+                self.mozilla_removed_sha256.add(row.sha256.lower())
                 added += 1
-            subj_spki = _normalize_hex(row.get("Subject + SPKI SHA256") or "")
-            if len(subj_spki) == 64:
-                self.subject_spki_sha256.add(subj_spki)
+            if len(row.subject_spki_sha256) == 64:
+                self.subject_spki_sha256.add(row.subject_spki_sha256.lower())
                 added += 1
         return added
 
-    def load_ccadb_all_records_v4(self, csv_text: str) -> Tuple[int, int]:
-        """Parse CCADB AllCertificateRecordsCSVFormatv4 for revocations & capability tags."""
-        reader = csv.DictReader(io.StringIO(csv_text))
-        if not reader.fieldnames:
-            raise ValueError("CCADB AllRecords v4 CSV has no header")
-        if "SHA-256 Fingerprint" not in reader.fieldnames:
-            raise ValueError("CCADB AllRecords v4 CSV missing 'SHA-256 Fingerprint' column")
+    def load_ccadb_all_records_v4(
+        self, csv_text: str, expected_total: Optional[int] = None
+    ) -> Tuple[int, int]:
+        """Parse CCADB AllRecords for revocations and capability tags."""
+        rows, dropped = ccadb.parse_all_records_csv_report(csv_text)
+        report = ccadb.count_report(
+            "ccadb_all_records",
+            rows,
+            id_getter=lambda record: record.unique_id,
+            expected_total=expected_total,
+            dropped_rows=dropped,
+            ids_required=True,
+        )
+        self.last_counts["ccadb_all_records"] = report.as_dict()
+        # Validate first, apply second (see load_ccadb_removed_csv).
+        ccadb.require_counts(report)
+        self.ccadb_all_records = list(rows)
 
         revoked_added = 0
         purposes_added = 0
-        status_cols = ("Apple Status", "Chrome Status", "Microsoft Status", "Mozilla Status")
+        for row in rows:
+            rev_status = (row.revocation_status or "").strip().lower()
+            statuses = [value for value in row.statuses.values() if value]
+            any_distrusted = any(ccadb.is_distrusted_status(value) for value in statuses)
+            any_included = any(ccadb.is_included_status(value) for value in statuses)
+            all_distrusted = bool(statuses) and all(
+                ccadb.is_distrusted_status(value) for value in statuses
+            )
 
-        for row in reader:
-            cert_sha256 = _normalize_hex(row.get("SHA-256 Fingerprint") or "")
-            if len(cert_sha256) != 64:
-                continue
-
-            rev_status = (row.get("Revocation Status") or "").strip().lower()
-            statuses = [(row.get(col) or "").strip().lower() for col in status_cols]
-            any_distrusted = any(s == "distrusted" for s in statuses)
-            any_included = any(s == "included" for s in statuses)
-
-            if rev_status in ("revoked", "parent cert revoked") or (any_distrusted and not any_included):
-                if cert_sha256 not in self.sha256:
-                    self.sha256.add(cert_sha256)
+            # Store-wide distrust only excludes root records: intermediates are
+            # not candidates (the policy only publishes self-signed roots), and
+            # blacklisting thousands of merely "not trusted" intermediates would
+            # assert "revoked" about certificates nobody revoked.
+            is_root_record = "root" in (row.record_type or "").lower()
+            if rev_status in ("revoked", "parent cert revoked") or (
+                is_root_record and all_distrusted and not any_included
+            ):
+                if row.sha256.lower() not in self.sha256:
+                    self.sha256.add(row.sha256.lower())
                     revoked_added += 1
 
-            purposes: Set[str] = set()
-            if (row.get("TLS Capable") or "").strip().lower() in ("true", "yes", "1"):
-                purposes.add("tls")
-            if (row.get("Code Signing Capable") or "").strip().lower() in ("true", "yes", "1"):
-                purposes.add("codesign")
-            if (row.get("S/MIME Capable") or "").strip().lower() in ("true", "yes", "1"):
-                purposes.add("email")
-            if purposes:
-                self.ccadb_purposes_by_sha256.setdefault(cert_sha256, set()).update(purposes)
+            if row.purposes:
+                self.ccadb_purposes_by_sha256.setdefault(row.sha256.lower(), set()).update(
+                    row.purposes
+                )
                 purposes_added += 1
 
         return revoked_added, purposes_added
@@ -598,29 +654,50 @@ class RevocationStore:
         records = payload.get("data", [])
         if not isinstance(records, list):
             raise ValueError("OneCRL JSON missing 'data' list")
+        return self.load_onecrl_records(records)
 
+    def load_onecrl_records(self, records: Sequence[object]) -> int:
+        """Apply already-authenticated OneCRL records.
+
+        Any enabled record that cannot be parsed is an error: skipping it would
+        silently drop a revocation from the authenticated set.
+        """
         added = 0
         for rec in records:
             if not isinstance(rec, dict):
-                continue
+                raise ValueError("OneCRL record is not a JSON object")
             if rec.get("enabled") is not True:
                 continue
+            produced = 0
             issuer_b64 = rec.get("issuerName")
             serial_b64 = rec.get("serialNumber")
-            if isinstance(issuer_b64, str) and isinstance(serial_b64, str):
+            if serial_b64 is not None or issuer_b64 is not None:
+                if not isinstance(issuer_b64, str) or not issuer_b64.strip():
+                    raise ValueError("OneCRL enabled record has an empty issuerName")
+                if not isinstance(serial_b64, str):
+                    raise ValueError("OneCRL enabled record has a non-string serialNumber")
                 serial_hex = _normalize_serial_b64(serial_b64)
-                if serial_hex:
-                    self.onecrl_issuer_serial.add((issuer_b64.strip(), serial_hex))
-                    added += 1
+                if not serial_hex:
+                    raise ValueError("OneCRL enabled record has an invalid serialNumber")
+                self.onecrl_issuer_serial.add((issuer_b64.strip(), serial_hex))
+                added += 1
+                produced += 1
             pub_key_hash = rec.get("pubKeyHash")
-            if isinstance(pub_key_hash, str):
-                try:
-                    raw_pk = base64.b64decode(pub_key_hash, validate=True)
-                    if len(raw_pk) == 32:
-                        self.spki_sha256.add(raw_pk.hex().lower())
-                        added += 1
-                except Exception:
-                    pass
+            if pub_key_hash is not None:
+                if not isinstance(pub_key_hash, str):
+                    raise ValueError("OneCRL pubKeyHash is not a string")
+                raw_pk = base64.b64decode(pub_key_hash, validate=True)
+                if len(raw_pk) != 32:
+                    raise ValueError(
+                        f"OneCRL pubKeyHash is {len(raw_pk)} bytes, expected 32"
+                    )
+                self.spki_sha256.add(raw_pk.hex().lower())
+                added += 1
+                produced += 1
+            if produced == 0:
+                raise ValueError(
+                    "OneCRL enabled record has neither issuer/serial nor pubKeyHash"
+                )
         return added
 
     def sync_from_upstreams(
@@ -636,6 +713,10 @@ class RevocationStore:
         windows_authroot_fallback_path: Optional[Path] = None,
         now: Optional[datetime.datetime] = None,
         allow_stale: bool = False,
+        onecrl_metadata_url: Optional[str] = None,
+        onecrl_collection: str = "security-state/onecrl",
+        onecrl_root_sha256: str = "",
+        ccadb_expected_total: Optional[int] = None,
     ) -> Dict[str, object]:
         """Unconditionally refresh revocations, merge overrides, and write atomically."""
         previous_store = RevocationStore()
@@ -644,7 +725,7 @@ class RevocationStore:
         # Always retain existing entries + manual overrides
         self.load_file(blacklist_path)
         self.load_authroot_disabled_file(blacklist_path.parent / "authroot-disabled.txt")
-        overrides_count = self.load_file(overrides_path)
+        overrides_count = self.load_file(overrides_path, strict=True)
 
         stats: Dict[str, object] = {
             "previous_count": previous_count,
@@ -667,13 +748,43 @@ class RevocationStore:
         ccadb_ok = False
 
         try:
-            onecrl_raw = http_get_bytes(onecrl_url, timeout=30, max_bytes=10_000_000)
+            if onecrl_metadata_url:
+                from .onecrl import ONECRL_ROOT_SHA256, fetch_and_verify
+
+                verified = fetch_and_verify(
+                    records_url=onecrl_url,
+                    metadata_url=onecrl_metadata_url,
+                    collection=onecrl_collection,
+                    expected_root_sha256=onecrl_root_sha256 or ONECRL_ROOT_SHA256,
+                )
+                onecrl_raw = verified["raw_records"]
+                EVIDENCE.record_verification("onecrl_signature", verified["info"])
+                EVIDENCE.record_snapshot(
+                    "onecrl",
+                    {
+                        "url": onecrl_url,
+                        "metadata_url": onecrl_metadata_url,
+                        "fetched_at": utc_now_iso(),
+                        "bytes": len(onecrl_raw),
+                        "sha256": verified["info"]["records_sha256"],
+                        "etag": verified["etag"],
+                        "signer_id": verified["info"].get("signer_id", ""),
+                        "root_sha256": verified["info"].get("root_sha256", ""),
+                    },
+                )
+                added = self.load_onecrl_records(verified["records"])
+                stats["onecrl_signature_verified"] = True
+            else:
+                onecrl_raw = http_get_bytes(
+                    onecrl_url, timeout=30, max_bytes=10_000_000, snapshot="onecrl"
+                )
+                added = self.load_onecrl_json(onecrl_raw.decode("utf-8", errors="replace"))
+                stats["onecrl_signature_verified"] = False
             source_digests["onecrl"] = {
                 "url": onecrl_url,
                 "sha256": hashlib.sha256(onecrl_raw).hexdigest(),
                 "bytes": len(onecrl_raw),
             }
-            added = self.load_onecrl_json(onecrl_raw.decode("utf-8", errors="replace"))
             stats["onecrl_added"] = added
             if added > 0:
                 primary_ok += 1
@@ -685,14 +796,22 @@ class RevocationStore:
             stats["errors"].append(f"onecrl: {exc}")
 
         try:
-            ccadb_raw = http_get_bytes(ccadb_csv_url, timeout=30, max_bytes=10_000_000)
+            ccadb_raw = http_get_bytes(
+                ccadb_csv_url,
+                timeout=30,
+                max_bytes=10_000_000,
+                snapshot="ccadb_removed",
+            )
             source_digests["ccadb_removed"] = {
                 "url": ccadb_csv_url,
                 "sha256": hashlib.sha256(ccadb_raw).hexdigest(),
                 "bytes": len(ccadb_raw),
             }
-            added = self.load_ccadb_removed_csv(ccadb_raw.decode("utf-8", errors="replace"))
+            added = self.load_ccadb_removed_csv(
+                ccadb_raw.decode("utf-8", errors="replace")
+            )
             stats["ccadb_added"] = added
+            stats["ccadb_counts"] = self.last_counts.get("ccadb_removed", {})
             if added > 0:
                 primary_ok += 1
                 ccadb_ok = True
@@ -704,21 +823,37 @@ class RevocationStore:
 
         if ccadb_all_v4_url:
             try:
-                v4_raw = http_get_bytes(ccadb_all_v4_url, timeout=60, max_bytes=40_000_000)
+                v4_raw = http_get_bytes(
+                    ccadb_all_v4_url,
+                    timeout=60,
+                    max_bytes=40_000_000,
+                    snapshot="ccadb_all_records",
+                )
                 source_digests["ccadb_all_v4"] = {
                     "url": ccadb_all_v4_url,
                     "sha256": hashlib.sha256(v4_raw).hexdigest(),
                     "bytes": len(v4_raw),
                 }
-                v4_rev, v4_purp = self.load_ccadb_all_records_v4(v4_raw.decode("utf-8", errors="replace"))
+                v4_rev, v4_purp = self.load_ccadb_all_records_v4(
+                    v4_raw.decode("utf-8", errors="replace"),
+                    expected_total=ccadb_expected_total,
+                )
                 stats["ccadb_v4_revoked_added"] = v4_rev
                 stats["ccadb_v4_purposes"] = v4_purp
+                stats["ccadb_all_records_counts"] = self.last_counts.get(
+                    "ccadb_all_records", {}
+                )
             except Exception as exc:
                 logger.warning(f"CCADB AllRecords v4 同步失败（保留已有条目）: {exc}")
                 stats["errors"].append(f"ccadb_v4: {exc}")
 
         try:
-            cab_raw = http_get_bytes(windows_disallowed_url, timeout=30, max_bytes=10_000_000)
+            cab_raw = http_get_bytes(
+                windows_disallowed_url,
+                timeout=30,
+                max_bytes=10_000_000,
+                snapshot="windows_disallowed_stl",
+            )
             source_digests["windows_disallowed"] = {
                 "url": windows_disallowed_url,
                 "sha256": hashlib.sha256(cab_raw).hexdigest(),
@@ -726,15 +861,17 @@ class RevocationStore:
             }
             stl_bytes, verify_details = verify_and_extract_cab_stl_details(cab_raw)
             self.last_verifications["windows_disallowed"] = verify_details
-            if stl_bytes:
-                win_md5, win_sha1, win_sha256 = parse_windows_stl_hashes(stl_bytes)
-                self.md5.update(win_md5)
-                self.sha1.update(win_sha1)
-                self.sha256.update(win_sha256)
-                added = len(win_md5) + len(win_sha1) + len(win_sha256)
-                stats["windows_disallowed_added"] = added
-                if added > 0:
-                    primary_ok += 1
+            if not stl_bytes:
+                raise ValueError("Disallowed CAB did not yield an STL")
+            win_md5, win_sha1, win_sha256 = parse_windows_stl_hashes(stl_bytes)
+            added = len(win_md5) + len(win_sha1) + len(win_sha256)
+            if added == 0:
+                raise ValueError("Disallowed STL yielded 0 hashes")
+            self.md5.update(win_md5)
+            self.sha1.update(win_sha1)
+            self.sha256.update(win_sha256)
+            stats["windows_disallowed_added"] = added
+            primary_ok += 1
         except Exception as exc:
             logger.warning(f"Windows Disallowed STL 同步失败（保留已有条目）: {exc}")
             stats["errors"].append(f"windows_disallowed: {exc}")
@@ -801,6 +938,10 @@ class RevocationStore:
         if previous_count > 20 and self.total_entries < previous_count * 0.5:
             logger.error(
                 f"吊销列表条目数异常下降 ({previous_count} -> {self.total_entries})，保留旧 blacklist.txt"
+            )
+            stats["degraded"] = True
+            stats["errors"].append(
+                f"blacklist shrank from {previous_count} to {self.total_entries}; kept previous file"
             )
             return stats
 
@@ -909,9 +1050,8 @@ class RevocationStore:
             return True, f"revoked:subject_spki_sha256:{cert.subject_spki_sha256}"
         if (cert.issuer_der_b64, cert.serial_hex) in self.onecrl_issuer_serial:
             return True, f"revoked:onecrl:{cert.serial_hex}"
-        # Option A: Mozilla-only policy removals block certs that lack active backing
-        # from Chrome / Windows / Apple, while preserving widely trusted roots.
+        # Block CCADB/Mozilla-removed roots unconditionally so lagging Windows
+        # CTL / Apple snapshots cannot silently resurrect a removed root.
         if cert.sha256 in self.mozilla_removed_sha256:
-            if not any(s in ("chrome", "windows", "apple") for s in sources):
-                return True, f"revoked:mozilla_removed:{cert.sha256}"
+            return True, f"revoked:mozilla_removed:{cert.sha256}"
         return False, "not_revoked"

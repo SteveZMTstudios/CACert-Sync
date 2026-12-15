@@ -17,6 +17,7 @@ Design rules:
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import subprocess
@@ -108,11 +109,13 @@ class EvidenceRecorder:
         self._lock = threading.Lock()
         self.fetches: List[Dict[str, Any]] = []
         self.verifications: Dict[str, Dict[str, Any]] = {}
+        self.snapshots: Dict[str, Dict[str, Any]] = {}
 
     def reset(self) -> None:
         with self._lock:
             self.fetches.clear()
             self.verifications.clear()
+            self.snapshots.clear()
 
     def record_fetch(self, record: Dict[str, Any]) -> None:
         with self._lock:
@@ -139,6 +142,16 @@ class EvidenceRecorder:
         with self._lock:
             self.verifications[key] = details
 
+    def record_snapshot(self, name: str, details: Dict[str, Any]) -> None:
+        """Record what one upstream actually returned for this build.
+
+        The import manifest answers "what did we publish"; snapshots answer
+        "what did we receive".  Keeping them separate is what lets a third
+        party tell an upstream omission from our own filtering.
+        """
+        with self._lock:
+            self.snapshots[name] = details
+
     def success_for(self, url: str) -> Optional[Dict[str, Any]]:
         with self._lock:
             for record in reversed(self.fetches):
@@ -151,6 +164,7 @@ class EvidenceRecorder:
             return {
                 "fetches": [dict(item) for item in self.fetches],
                 "verifications": {key: dict(value) for key, value in self.verifications.items()},
+                "snapshots": {key: dict(value) for key, value in self.snapshots.items()},
             }
 
 
@@ -160,7 +174,8 @@ EVIDENCE = EvidenceRecorder()
 def github_build_info(root_dir: Path) -> Dict[str, Any]:
     """Describe the build environment without inventing values."""
     repository = os.environ.get("GITHUB_REPOSITORY", "")
-    bot_login = os.environ.get("CACERT_BOT_LOGIN") or "github-actions[bot]"
+    bot_login = "github-actions[bot]"
+    signer_login = ""
     if os.environ.get("GITHUB_ACTIONS") == "true":
         server = os.environ.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
         run_id = os.environ.get("GITHUB_RUN_ID") or ""
@@ -168,6 +183,7 @@ def github_build_info(root_dir: Path) -> Dict[str, Any]:
             "environment": "github-actions",
             "repository": repository,
             "bot_login": bot_login,
+            "signer_login": signer_login,
             "workflow": os.environ.get("GITHUB_WORKFLOW") or "",
             "workflow_ref": os.environ.get("GITHUB_WORKFLOW_REF") or "",
             "workflow_sha": os.environ.get("GITHUB_WORKFLOW_SHA") or "",
@@ -215,7 +231,12 @@ def _iter_published_files(stage_certs: Path, stage_html: Path) -> Iterable[Path]
         for item in sorted(all_dir.rglob("*")):
             if item.is_file():
                 yield item
-    for name in ("index.json", "index.js", "catalog.xml", "catalog.xsl"):
+    for name in (
+        "index.json",
+        "index.js",
+        "catalog.xml",
+        "catalog.xsl",
+    ):
         candidate = stage_certs / name
         if candidate.is_file():
             yield candidate
@@ -276,20 +297,6 @@ def library_digest(stage_certs: Path) -> Dict[str, Any]:
     return {"count": len(lines), "sha256": sha256_hex(payload)}
 
 
-def write_library_manifest(stage_certs: Path, output_dir: Path) -> Dict[str, Any]:
-    """Write a per-certificate SHA-256 manifest next to the evidence file."""
-    output_dir.mkdir(parents=True, exist_ok=True)
-    lines = _library_lines(stage_certs)
-    payload = "".join(lines).encode("utf-8")
-    path = output_dir / "library.sha256"
-    path.write_text("".join(lines), encoding="utf-8")
-    return {
-        "path": str(path),
-        "count": len(lines),
-        "sha256": sha256_hex(payload),
-    }
-
-
 def artifacts_digest(artifacts: Sequence[Dict[str, Any]]) -> str:
     lines = [
         f"{item['path']}\x00{item['bytes']}\x00{item['sha256']}\n"
@@ -307,6 +314,9 @@ def build_evidence_document(
     recorder: EvidenceRecorder,
     certificate_count: int,
     generated_at: Optional[str] = None,
+    set_equality: Optional[Sequence[Dict[str, Any]]] = None,
+    completeness: Optional[Dict[str, Any]] = None,
+    inputs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Assemble the published evidence document (without its own digest)."""
     recorded = recorder.as_dict()
@@ -318,10 +328,17 @@ def build_evidence_document(
         "sources": list(sources),
         "fetches": recorded["fetches"],
         "verifications": recorded["verifications"],
+        "snapshots": recorded["snapshots"],
         "artifacts": list(artifacts),
         "library": library,
         "artifacts_digest": "sha256:" + artifacts_digest(artifacts),
     }
+    if set_equality is not None:
+        document["set_equality"] = list(set_equality)
+    if completeness is not None:
+        document["completeness"] = dict(completeness)
+    if inputs is not None:
+        document["inputs"] = dict(inputs)
     document["evidence_digest"] = "sha256:" + canonical_digest(document)
     return document
 
@@ -330,7 +347,7 @@ def write_evidence(
     document: Dict[str, Any],
     output_dir: Path,
 ) -> Dict[str, str]:
-    """Write evidence.json, SHA256SUMS, and the detached evidence digest."""
+    """Write the single evidence.json file and SHA256SUMS."""
     output_dir.mkdir(parents=True, exist_ok=True)
     evidence_path = output_dir / "evidence.json"
     payload = json.dumps(document, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
@@ -343,16 +360,9 @@ def write_evidence(
     ]
     sums_path = output_dir / "SHA256SUMS"
     sums_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-    digest_path = output_dir / "evidence.sha256"
-    digest_path.write_text(
-        f"{evidence_sha}  evidence.json\n",
-        encoding="utf-8",
-    )
     return {
         "evidence_path": str(evidence_path),
         "evidence_sha256": evidence_sha,
         "evidence_bytes": str(len(evidence_bytes)),
         "sha256sums_path": str(sums_path),
-        "digest_path": str(digest_path),
     }

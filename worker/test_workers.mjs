@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import cfWorker, { handleChainRequest as cfHandle, normalizeA2zChain, validateHost as cfValidate } from './ca-check/worker.js';
+import cfWorker, { evaluateSyncTrigger, handleChainRequest as cfHandle, handleTransparencyRequest, normalizeA2zChain, validateHost as cfValidate } from './ca-check/worker.js';
 import esaWorker, { handleChainRequest as esaHandle, validateHost as esaValidate } from './esa-ca-check/index.js';
 import { buildClientHello, extractCertificatesFromTlsStream, parseX509Der } from './ca-check/tls_probe.js';
 import { checkRateLimit, normalizeCertSpotter, normalizeDomaineeChain, normalizeTrusticoChain, queryPublicApiPool, resetRateLimitBuckets } from './shared/chain_core.js';
@@ -318,4 +318,59 @@ test('queryPublicApiPool falls back across providers and passes configured API k
   assert.equal(seen[1].apiKey, 'dom-secret');
   assert.equal(res.source, 'api.domainee.dev');
   assert.equal(res.roots.length, 1);
+});
+
+test('evaluateSyncTrigger dispatches on next-update due or 30-day age and skips otherwise', async () => {
+  const noTok = await evaluateSyncTrigger({}, new Date('2026-12-16T00:00:00Z'));
+  assert.deepEqual(noTok, { dispatched: false, reason: 'missing_token' });
+
+  const calls = [];
+  const makeFetch = (nextDate, generatedAt) => async (url, init) => {
+    calls.push({ url, method: init && init.method || 'GET' });
+    if (url.endsWith('next-update.txt')) return new Response(nextDate + '\n', { status: 200 });
+    if (url.endsWith('evidence.json')) return new Response(JSON.stringify({ generated_at: generatedAt }), { status: 200 });
+    if (url.endsWith('/dispatches')) return new Response(null, { status: 204 });
+    return new Response('', { status: 404 });
+  };
+
+  const env = { GITHUB_DISPATCH_TOKEN: 'ghp_test' };
+  const fresh = await evaluateSyncTrigger(env, new Date('2026-12-16T00:00:00Z'), makeFetch('2027-06-04', '2026-12-10T00:00:00Z'));
+  assert.deepEqual(fresh, { dispatched: false, reason: 'up_to_date' });
+
+  const due = await evaluateSyncTrigger(env, new Date('2027-06-04T03:00:00Z'), makeFetch('2027-06-04', '2027-05-30T00:00:00Z'));
+  assert.equal(due.dispatched, true);
+  assert.equal(due.reason, 'next_update_due:2027-06-04');
+
+  const aged = await evaluateSyncTrigger(env, new Date('2027-01-20T03:00:00Z'), makeFetch('2027-06-04', '2026-12-15T00:00:00Z'));
+  assert.equal(aged.dispatched, true);
+  assert.match(aged.reason, /^max_age_exceeded:36d$/);
+  assert.equal(calls.filter((c) => c.method === 'POST').length, 2);
+});
+
+test('handleTransparencyRequest returns latest commit, release, and attestation flag', async () => {
+  const fullSha = 'a'.repeat(40);
+  const fakeFetch = async (url) => {
+    if (url.endsWith('/commits/main')) {
+      return new Response(JSON.stringify({ sha: fullSha }), { status: 200 });
+    }
+    if (url.endsWith('/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: `commit-${fullSha}`,
+          target_commitish: fullSha,
+          body: 'GitHub Actions Attestations included',
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('', { status: 404 });
+  };
+  const resp = await handleTransparencyRequest({}, fakeFetch);
+  assert.equal(resp.status, 200);
+  const body = await resp.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.latestCommit, fullSha);
+  assert.equal(body.latestReleaseCommit, fullSha);
+  assert.equal(body.tagCommitBound, true);
+  assert.equal(body.hasAttestation, true);
 });
