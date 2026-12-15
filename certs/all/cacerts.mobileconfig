@@ -15214,7 +15214,7 @@
 	<key>PayloadDisplayName</key>
 	<string>CACert-Sync Trusted Root CAs</string>
 	<key>PayloadDescription</key>
-	<string>Trusted Root CA certificates aggregated by CACert-Sync (325 roots, updated 2026-12-15 19:29:11 UTC).</string>
+	<string>Trusted Root CA certificates aggregated by CACert-Sync (325 roots, updated 2026-12-15 20:00:20 UTC).</string>
 	<key>PayloadIdentifier</key>
 	<string>top.stevezmt.cacert-sync.rootca</string>
 	<key>PayloadScope</key>
