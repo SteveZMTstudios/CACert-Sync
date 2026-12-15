@@ -516,6 +516,7 @@ class SecurityRegressionTests(unittest.TestCase):
                  mock.patch.object(builder_module, "fetch_windows_authroot_certs", return_value=windows_result), \
                  mock.patch.object(builder_module, "resolve_all", return_value=({}, {})), \
                  mock.patch.object(builder_module, "http_get_bytes", return_value=cab_bytes), \
+                 mock.patch.dict("os.environ", {"GITHUB_ACTIONS": ""}), \
                  mock.patch.object(RevocationStore, "sync_from_upstreams", fake_sync):
                 summary = builder.run(now=datetime.datetime(2026, 12, 14, tzinfo=datetime.timezone.utc))
 
