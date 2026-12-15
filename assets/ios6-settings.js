@@ -1312,7 +1312,7 @@ function checkTransparencyFiles() {
   var missing = [];
   var localCommit = '';
   function verifyWithWorker() {
-    var endpoints = window.CHAIN_PROBE_CONFIG && window.CHAIN_PROBE_CONFIG.probeEndpoints || [];
+    var endpoints = getProbeEndpoints();
     var idx = 0;
     function finishFail(reason) {
       if (reason) {
