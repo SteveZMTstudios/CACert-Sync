@@ -1263,8 +1263,12 @@ window.renderTransparencyCheck = function() {
   if (TRANSPARENCY_CHECK.state === 'ok') {
     statusEl.textContent = isEn ? 'Certificate provenance is transparently verifiable.' : '证书来源可经受透明计算检验。';
     detailEl.textContent = isEn
-      ? ('Release ' + TRANSPARENCY_CHECK.releaseTag + ' is bound to commit ' + TRANSPARENCY_CHECK.remoteCommit.slice(0, 12) + ' with a GitHub Attestation (input ' + TRANSPARENCY_CHECK.commit.slice(0, 7) + ').')
-      : ('最新发布 ' + TRANSPARENCY_CHECK.releaseTag + ' 已绑定提交 ' + TRANSPARENCY_CHECK.remoteCommit.slice(0, 12) + ' 并附带 GitHub Attestation（构建输入 ' + TRANSPARENCY_CHECK.commit.slice(0, 7) + '）。');
+      ? 'Latest release is bound to the current commit and carries a GitHub Attestation.'
+      : '最新发布已绑定当前提交，并附有 GitHub Attestation。';
+    var cell = document.getElementById('transparencyCell');
+    if (cell) {
+      cell.title = 'release ' + TRANSPARENCY_CHECK.releaseTag + ' / commit ' + TRANSPARENCY_CHECK.remoteCommit + ' / build input ' + TRANSPARENCY_CHECK.commit;
+    }
   } else if (TRANSPARENCY_CHECK.state === 'fail') {
     statusEl.textContent = isEn ? 'Build provenance check failed.' : '构建凭证校验未通过。';
     detailEl.textContent = (isEn ? 'Reason: ' : '原因：') + TRANSPARENCY_CHECK.missing.join(', ');
