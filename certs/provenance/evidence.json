@@ -16,9 +16,9 @@
       "sha256": "a728ffd85d3f75a35a59dde761bbbbf1b81a7355bd87d2ff95399545e37ebbee"
     },
     {
-      "bytes": 50421,
+      "bytes": 50396,
       "path": "assets/ios6-settings.js",
-      "sha256": "68e4000dee9a7b776f4f8f1506913a9a2c5c88c054839bf4c48ade19e4f58edc"
+      "sha256": "55c33d10e521f1d52e76cfed4816400443824de2b00da8faf0bc0762eb30904d"
     },
     {
       "bytes": 497,
@@ -73,12 +73,12 @@
     {
       "bytes": 717834,
       "path": "certs/all/cacerts.mobileconfig",
-      "sha256": "6a24193f9613af93e16ae0004a06cffaf6b76cdb79b957f2667827505bdc141e"
+      "sha256": "70e37439ddd51cbe9ceb3e1ef5c41cb68a1fb454ad1aa9128af578da788cfec3"
     },
     {
       "bytes": 386365,
       "path": "certs/all/cacerts.p12",
-      "sha256": "5d52cbf80d60c8fb06d5778ac05dc8cfc2e01828b4154d2841f23d1ca626e6e9"
+      "sha256": "4231f64dabd1eb4bf65012008f9061697e5f4ad99f9242c31c50c81d38fbd219"
     },
     {
       "bytes": 521482,
@@ -111,7 +111,7 @@
       "sha256": "58ad8d38e438b18e46d3d008101ecf24c8b3d048e6476b0c4415d7578b0cd4ee"
     }
   ],
-  "artifacts_digest": "sha256:66e40e27455cc604fe6d94cfabc94ebc7e44ded1924e4650303a3f6f393fc083",
+  "artifacts_digest": "sha256:d63f591d34a3cb9d1ed9321e3ccbaca4c0b67faab0a581bc1c92e04ef47b6a9f",
   "build": {
     "actor": "SteveZMTstudios",
     "bot_login": "github-actions[bot]",
@@ -129,10 +129,10 @@
     "revocation_degraded": false,
     "revocation_errors": [],
     "run_attempt": "1",
-    "run_id": "49633917037",
-    "run_url": "https://github.com/SteveZMTstudios/CACert-Sync/actions/runs/49633917037",
+    "run_id": "49636664412",
+    "run_url": "https://github.com/SteveZMTstudios/CACert-Sync/actions/runs/49636664412",
     "signer_login": "",
-    "source_commit": "6caf2e66c717cf9e6568a335ca3f4ebfd7a266fb",
+    "source_commit": "6a7288a0e2fae2429c6aeec562b98900cf1d7e1f",
     "source_ref": "refs/heads/main",
     "upstream_revisions": {
       "apple_root_store": {
@@ -156,7 +156,7 @@
     },
     "workflow": "CA Certificate Sync",
     "workflow_ref": "SteveZMTstudios/CACert-Sync/.github/workflows/sync-certificates.yml@refs/heads/main",
-    "workflow_sha": "6caf2e66c717cf9e6568a335ca3f4ebfd7a266fb"
+    "workflow_sha": "6a7288a0e2fae2429c6aeec562b98900cf1d7e1f"
   },
   "certificate_count": 325,
   "completeness": {
@@ -171,12 +171,12 @@
     "revision_resolution_ok": true,
     "set_equality_ok": true
   },
-  "evidence_digest": "sha256:07bd1dbc63a3a004ad0ae9202aaaf4b07c2e5eab5a5ed01102ad9bf0b745c267",
+  "evidence_digest": "sha256:41bf81ce580834e55bb27186eec37f71b3ebfabb213320b0c1bf73fc591f0b9b",
   "fetches": [
     {
       "attempt": 1,
       "bytes": 192207,
-      "fetched_at": "2026-12-15T19:59:56Z",
+      "fetched_at": "2026-12-15T20:13:10Z",
       "headers": {
         "content-type": "application/atom+xml; charset=UTF-8",
         "etag": "W/\"1797343628\"",
@@ -206,7 +206,7 @@
     {
       "attempt": 1,
       "bytes": 26967,
-      "fetched_at": "2026-12-15T19:59:58Z",
+      "fetched_at": "2026-12-15T20:13:12Z",
       "headers": {
         "content-length": "26967",
         "content-type": "application/atom+xml; charset=utf-8",
@@ -237,7 +237,7 @@
     {
       "attempt": 1,
       "bytes": 9753,
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "headers": {
         "content-length": "9753",
         "content-type": "application/atom+xml; charset=utf-8",
@@ -268,7 +268,7 @@
     {
       "attempt": 1,
       "bytes": 79048,
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "headers": {
         "content-length": "79048",
         "content-type": "application/vnd.ms-cab-compressed",
@@ -286,7 +286,7 @@
     {
       "attempt": 1,
       "bytes": 3017,
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "headers": {
         "content-length": "1079",
         "content-type": "application/json",
@@ -318,7 +318,7 @@
     {
       "attempt": 1,
       "bytes": 394701,
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "headers": {
         "content-length": "70345",
         "content-type": "application/json",
@@ -350,7 +350,7 @@
     {
       "attempt": 1,
       "bytes": 5279,
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "headers": {
         "content-length": "5279",
         "content-type": "text/plain; charset=utf-8",
@@ -382,10 +382,10 @@
     {
       "attempt": 1,
       "bytes": 63730,
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "headers": {
         "content-type": "text/csv; charset=UTF-8",
-        "last-modified": "Tue, 15 Dec 2026 19:59:59 GMT",
+        "last-modified": "Tue, 15 Dec 2026 20:13:13 GMT",
         "server": "sfdcedge"
       },
       "http_status": 200,
@@ -399,9 +399,9 @@
           "issuer": "CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1,O=DigiCert Inc,C=US",
           "not_after": "2027-06-16T23:59:59Z",
           "not_before": "2026-11-30T00:00:00Z",
-          "serial": "3a40e3224a5ceaa8b7dff6ec3b5adf3",
-          "sha256": "82a2ef0483e9c6f8b074cfde827b374368d28edc55697371b3e453e1f5a34857",
-          "subject": "CN=sfdc-lywfpd.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
+          "serial": "1ae3220a5f0e2a13d33ac781872ddc2",
+          "sha256": "23bc6d75dc46af8231768b8a439627c3acd08ee88d386adf8775ab47eea8a25a",
+          "subject": "CN=sfdc-yfeipo.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
         },
         "protocol": "TLSv1.3",
         "verified": true
@@ -412,10 +412,10 @@
     {
       "attempt": 1,
       "bytes": 11142802,
-      "fetched_at": "2026-12-15T20:00:00Z",
+      "fetched_at": "2026-12-15T20:13:14Z",
       "headers": {
         "content-type": "text/csv; charset=UTF-8",
-        "last-modified": "Tue, 15 Dec 2026 20:00:04 GMT",
+        "last-modified": "Tue, 15 Dec 2026 20:13:18 GMT",
         "server": "sfdcedge"
       },
       "http_status": 200,
@@ -429,9 +429,9 @@
           "issuer": "CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1,O=DigiCert Inc,C=US",
           "not_after": "2027-06-16T23:59:59Z",
           "not_before": "2026-11-30T00:00:00Z",
-          "serial": "3a40e3224a5ceaa8b7dff6ec3b5adf3",
-          "sha256": "82a2ef0483e9c6f8b074cfde827b374368d28edc55697371b3e453e1f5a34857",
-          "subject": "CN=sfdc-lywfpd.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
+          "serial": "1ae3220a5f0e2a13d33ac781872ddc2",
+          "sha256": "23bc6d75dc46af8231768b8a439627c3acd08ee88d386adf8775ab47eea8a25a",
+          "subject": "CN=sfdc-yfeipo.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
         },
         "protocol": "TLSv1.3",
         "verified": true
@@ -442,12 +442,13 @@
     {
       "attempt": 1,
       "bytes": 5652,
-      "fetched_at": "2026-12-15T20:00:06Z",
+      "fetched_at": "2026-12-15T20:13:20Z",
       "headers": {
         "content-length": "5652",
         "content-type": "application/vnd.ms-cab-compressed",
         "etag": "\"7e83fa3dbd60dd1:0\"",
-        "last-modified": "Tue, 20 Oct 2026 18:02:59 GMT"
+        "last-modified": "Tue, 20 Oct 2026 18:02:59 GMT",
+        "server": "nginx"
       },
       "http_status": 200,
       "http_version": 11,
@@ -460,7 +461,7 @@
     {
       "attempt": 1,
       "bytes": 1338990,
-      "fetched_at": "2026-12-15T20:00:06Z",
+      "fetched_at": "2026-12-15T20:13:20Z",
       "headers": {
         "content-type": "text/plain; charset=\"UTF-8\"",
         "etag": "W/\"1797343628-gzip\"",
@@ -490,7 +491,7 @@
     {
       "attempt": 1,
       "bytes": 91960,
-      "fetched_at": "2026-12-15T20:00:07Z",
+      "fetched_at": "2026-12-15T20:13:21Z",
       "headers": {
         "content-type": "text/plain; charset=utf-8"
       },
@@ -518,7 +519,7 @@
     {
       "attempt": 1,
       "bytes": 668296,
-      "fetched_at": "2026-12-15T20:00:08Z",
+      "fetched_at": "2026-12-15T20:13:24Z",
       "headers": {
         "content-type": "text/plain; charset=utf-8"
       },
@@ -546,7 +547,7 @@
     {
       "attempt": 1,
       "bytes": 13661942,
-      "fetched_at": "2026-12-15T20:00:19Z",
+      "fetched_at": "2026-12-15T20:13:27Z",
       "headers": {
         "content-type": "application/x-gzip",
         "etag": "W/\"e10ac3aadec5f20c19cf766e39be138a95a6e4165bd2e635dae900ff3ade1283\""
@@ -573,7 +574,7 @@
       "url": "https://codeload.github.com/apple-oss-distributions/security_certificates/tar.gz/686038f6795fcc88f51b86f98f8286dadf678fc1"
     }
   ],
-  "generated_at": "2026-12-15T19:59:56Z",
+  "generated_at": "2026-12-15T20:13:10Z",
   "library": {
     "count": 325,
     "sha256": "0b85d837a67c7152ec7ef532fd81262a292de53685f9252b28be947574ce6f7a"
@@ -594,7 +595,7 @@
       "bytes": 13661942,
       "content_length": "",
       "etag": "W/\"e10ac3aadec5f20c19cf766e39be138a95a6e4165bd2e635dae900ff3ade1283\"",
-      "fetched_at": "2026-12-15T20:00:19Z",
+      "fetched_at": "2026-12-15T20:13:27Z",
       "last_modified": "",
       "method": "GET",
       "revision": "686038f6795fcc88f51b86f98f8286dadf678fc1",
@@ -605,8 +606,8 @@
       "bytes": 11142802,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T20:00:00Z",
-      "last_modified": "Tue, 15 Dec 2026 20:00:04 GMT",
+      "fetched_at": "2026-12-15T20:13:14Z",
+      "last_modified": "Tue, 15 Dec 2026 20:13:18 GMT",
       "method": "GET",
       "revision": "",
       "sha256": "3ecbb732a73869b3473ce47ecaa56c256b65a44e8c35e6ba9269090e73e48589",
@@ -616,8 +617,8 @@
       "bytes": 63730,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T19:59:59Z",
-      "last_modified": "Tue, 15 Dec 2026 19:59:59 GMT",
+      "fetched_at": "2026-12-15T20:13:13Z",
+      "last_modified": "Tue, 15 Dec 2026 20:13:13 GMT",
       "method": "GET",
       "revision": "",
       "sha256": "17e33221413a05de9c6d8d4f9ebc8cb5461ae2d29d78b2f7d224d539f36094b1",
@@ -627,7 +628,7 @@
       "bytes": 668296,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T20:00:08Z",
+      "fetched_at": "2026-12-15T20:13:24Z",
       "last_modified": "",
       "method": "GET",
       "revision": "772326f1d2236239f1151db50138c5dbd1fc67f0",
@@ -638,7 +639,7 @@
       "bytes": 91960,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T20:00:07Z",
+      "fetched_at": "2026-12-15T20:13:21Z",
       "last_modified": "",
       "method": "GET",
       "revision": "772326f1d2236239f1151db50138c5dbd1fc67f0",
@@ -649,7 +650,7 @@
       "bytes": 1338990,
       "content_length": "",
       "etag": "W/\"1797343628-gzip\"",
-      "fetched_at": "2026-12-15T20:00:06Z",
+      "fetched_at": "2026-12-15T20:13:20Z",
       "last_modified": "",
       "method": "GET",
       "revision": "51de121838451145b3e9c29d40ad8bbea66d32d6",
@@ -659,7 +660,7 @@
     "onecrl": {
       "bytes": 394701,
       "etag": "1796664095215",
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "metadata_url": "https://firefox.settings.services.mozilla.com/v1/buckets/security-state/collections/onecrl",
       "root_sha256": "c8a80e9afaef4e219b6fb5d7a71d0f101223bac5001ac28f9b0d43dc59a106db",
       "sha256": "72e15b67d1bb08bde432e6b37cee9c7dd129e7b41f615a4c792dab28d4d574b3",
@@ -670,7 +671,7 @@
       "bytes": 3017,
       "content_length": "1079",
       "etag": "\"1797292806966\"",
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "last_modified": "Tue, 15 Dec 2026 00:00:06 GMT",
       "method": "GET",
       "revision": "",
@@ -681,7 +682,7 @@
       "bytes": 5279,
       "content_length": "5279",
       "etag": "\"558d6e237e33fa3c430f1cd009094baf\"",
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "last_modified": "Sun, 06 Dec 2026 00:28:45 GMT",
       "method": "GET",
       "revision": "",
@@ -692,7 +693,7 @@
       "bytes": 79048,
       "content_length": "79048",
       "etag": "\"5cd2958bf575dd1:0\"",
-      "fetched_at": "2026-12-15T19:59:59Z",
+      "fetched_at": "2026-12-15T20:13:13Z",
       "last_modified": "Mon, 16 Nov 2026 18:08:56 GMT",
       "method": "GET",
       "revision": "",
@@ -703,7 +704,7 @@
       "bytes": 5652,
       "content_length": "5652",
       "etag": "\"7e83fa3dbd60dd1:0\"",
-      "fetched_at": "2026-12-15T20:00:06Z",
+      "fetched_at": "2026-12-15T20:13:20Z",
       "last_modified": "Tue, 20 Oct 2026 18:02:59 GMT",
       "method": "GET",
       "revision": "",
