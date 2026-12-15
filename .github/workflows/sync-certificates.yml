@@ -53,6 +53,10 @@ jobs:
 
       - name: 构建前端并运行安全回归测试
         run: |
+          # templates/catalog.xsl is matched by the '*log*' ignore rule; restore it
+          # from the tracked copy so tests and rendering work in a fresh checkout.
+          mkdir -p templates
+          cp certs/catalog.xsl templates/catalog.xsl
           test -s revoked-overrides.txt
           .venv/bin/python scripts/verify_revoked_overrides.py \
             revoked-overrides.txt --blacklist blacklist.txt
