@@ -73,12 +73,12 @@
     {
       "bytes": 717834,
       "path": "certs/all/cacerts.mobileconfig",
-      "sha256": "70e37439ddd51cbe9ceb3e1ef5c41cb68a1fb454ad1aa9128af578da788cfec3"
+      "sha256": "9922f11bd965f1d92d56f2f20ebed38f089395936e5491e00186337e8a305256"
     },
     {
       "bytes": 386365,
       "path": "certs/all/cacerts.p12",
-      "sha256": "4231f64dabd1eb4bf65012008f9061697e5f4ad99f9242c31c50c81d38fbd219"
+      "sha256": "1aa78bfc9591233e8909631ed65d80b7cfa03a321243ffa81698a6d254deccd1"
     },
     {
       "bytes": 521482,
@@ -86,14 +86,24 @@
       "sha256": "a26b372f2a0973e896b73da77ef6b88afb6ce5f0fa531e7364753035766466a0"
     },
     {
-      "bytes": 177655,
-      "path": "certs/catalog.xml",
-      "sha256": "c24182ac90a36629651ead88a765432c9fbe99112c4f9f1077d937e2e0a8d9f3"
+      "bytes": 297028,
+      "path": "certs/catalog.html",
+      "sha256": "2e2dbe9792fe1d8c3001d540b95ee41a2a76d04c5d514b24aa602c50fecce475"
     },
     {
-      "bytes": 2410,
+      "bytes": 177834,
+      "path": "certs/catalog.xml",
+      "sha256": "eea1a01f19e7c700d0ffcb2937b4610af38dc4af746ddcf9dd4d473221b96058"
+    },
+    {
+      "bytes": 1785,
+      "path": "certs/catalog.xsd",
+      "sha256": "3efe69b16c75151e0d15b8fc33b3e34f8e68756c03dfbc5e17a88e20fa281466"
+    },
+    {
+      "bytes": 2749,
       "path": "certs/catalog.xsl",
-      "sha256": "a4dec856d181fde6ee1174d6ffb9e300e12080faa499e07e5cc0ddd082087be9"
+      "sha256": "330b28c14c0c688038d2f030caaa02f0ce382db5632d9ca33bdde4086e280f95"
     },
     {
       "bytes": 608105,
@@ -106,12 +116,12 @@
       "sha256": "7b53bbc279973b50593b86abf3e6100a81b51f2ce44502a5c98e6b0c6da9beb5"
     },
     {
-      "bytes": 241086,
+      "bytes": 241087,
       "path": "index.html",
-      "sha256": "58ad8d38e438b18e46d3d008101ecf24c8b3d048e6476b0c4415d7578b0cd4ee"
+      "sha256": "3db8f02a7f3cf50c2c1958575eca0ddbed5379d50dc66875c8763302ef555d09"
     }
   ],
-  "artifacts_digest": "sha256:d63f591d34a3cb9d1ed9321e3ccbaca4c0b67faab0a581bc1c92e04ef47b6a9f",
+  "artifacts_digest": "sha256:a0fba2c8cbb1d36c966f7c81a3787053f2e18d373ece1bafc1d72d5d73dc761a",
   "build": {
     "actor": "SteveZMTstudios",
     "bot_login": "github-actions[bot]",
@@ -129,10 +139,10 @@
     "revocation_degraded": false,
     "revocation_errors": [],
     "run_attempt": "1",
-    "run_id": "49636664412",
-    "run_url": "https://github.com/SteveZMTstudios/CACert-Sync/actions/runs/49636664412",
+    "run_id": "49813927922",
+    "run_url": "https://github.com/SteveZMTstudios/CACert-Sync/actions/runs/49813927922",
     "signer_login": "",
-    "source_commit": "6a7288a0e2fae2429c6aeec562b98900cf1d7e1f",
+    "source_commit": "034f1566767d2ae9e3345b43b6230ca35416aa5b",
     "source_ref": "refs/heads/main",
     "upstream_revisions": {
       "apple_root_store": {
@@ -156,14 +166,14 @@
     },
     "workflow": "CA Certificate Sync",
     "workflow_ref": "SteveZMTstudios/CACert-Sync/.github/workflows/sync-certificates.yml@refs/heads/main",
-    "workflow_sha": "6a7288a0e2fae2429c6aeec562b98900cf1d7e1f"
+    "workflow_sha": "034f1566767d2ae9e3345b43b6230ca35416aa5b"
   },
   "certificate_count": 325,
   "completeness": {
     "accepted": 325,
     "ccadb_all_records_ok": true,
-    "ccadb_expected_total": 10483,
-    "ccadb_expected_total_source": "cache",
+    "ccadb_expected_total": 10484,
+    "ccadb_expected_total_source": "api",
     "ccadb_removed_ok": true,
     "onecrl_signature_verified": true,
     "published": 325,
@@ -171,15 +181,15 @@
     "revision_resolution_ok": true,
     "set_equality_ok": true
   },
-  "evidence_digest": "sha256:41bf81ce580834e55bb27186eec37f71b3ebfabb213320b0c1bf73fc591f0b9b",
+  "evidence_digest": "sha256:7105505d8814e210740c4aad71147af1b537c04f3a9e58d4ef69b434e034e82d",
   "fetches": [
     {
       "attempt": 1,
       "bytes": 192207,
-      "fetched_at": "2026-12-15T20:13:10Z",
+      "fetched_at": "2026-12-16T14:00:25Z",
       "headers": {
         "content-type": "application/atom+xml; charset=UTF-8",
-        "etag": "W/\"1797343628\"",
+        "etag": "W/\"1797427459\"",
         "server": "Apache"
       },
       "http_status": 200,
@@ -206,7 +216,7 @@
     {
       "attempt": 1,
       "bytes": 26967,
-      "fetched_at": "2026-12-15T20:13:12Z",
+      "fetched_at": "2026-12-16T14:00:27Z",
       "headers": {
         "content-length": "26967",
         "content-type": "application/atom+xml; charset=utf-8",
@@ -237,7 +247,7 @@
     {
       "attempt": 1,
       "bytes": 9753,
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:33Z",
       "headers": {
         "content-length": "9753",
         "content-type": "application/atom+xml; charset=utf-8",
@@ -268,7 +278,7 @@
     {
       "attempt": 1,
       "bytes": 79048,
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:40Z",
       "headers": {
         "content-length": "79048",
         "content-type": "application/vnd.ms-cab-compressed",
@@ -285,8 +295,37 @@
     },
     {
       "attempt": 1,
+      "bytes": 97619,
+      "fetched_at": "2026-12-16T14:00:40Z",
+      "headers": {
+        "content-type": "application/json; charset=utf-8",
+        "server": "cloudflare"
+      },
+      "http_status": 200,
+      "method": "POST",
+      "ok": true,
+      "sha256": "234676cce9cf08899bba926c78b9cc50c7858bec6ce7c8a2f8cc764b062d1fc3",
+      "tls": {
+        "available": true,
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "peer": {
+          "issuer": "CN=YE2,O=Let's Encrypt,C=US",
+          "not_after": "2027-03-07T20:01:01Z",
+          "not_before": "2026-12-07T20:01:02Z",
+          "serial": "6608eede175e51fe20f840357cf4de5860c",
+          "sha256": "0c704a88e23c4407e007d60acfea9b87ac24f646d9164dfd23ecac3aadc31e96",
+          "subject": "CN=*.my.site.com"
+        },
+        "protocol": "TLSv1.3",
+        "verified": true
+      },
+      "transport": "https",
+      "url": "https://ccadb.my.site.com/services/apexrest/v1/allcertificaterecords"
+    },
+    {
+      "attempt": 1,
       "bytes": 3017,
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:41Z",
       "headers": {
         "content-length": "1079",
         "content-type": "application/json",
@@ -318,7 +357,7 @@
     {
       "attempt": 1,
       "bytes": 394701,
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:41Z",
       "headers": {
         "content-length": "70345",
         "content-type": "application/json",
@@ -350,7 +389,7 @@
     {
       "attempt": 1,
       "bytes": 5279,
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:41Z",
       "headers": {
         "content-length": "5279",
         "content-type": "text/plain; charset=utf-8",
@@ -382,10 +421,10 @@
     {
       "attempt": 1,
       "bytes": 63730,
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:41Z",
       "headers": {
         "content-type": "text/csv; charset=UTF-8",
-        "last-modified": "Tue, 15 Dec 2026 20:13:13 GMT",
+        "last-modified": "Wed, 16 Dec 2026 14:00:41 GMT",
         "server": "sfdcedge"
       },
       "http_status": 200,
@@ -397,11 +436,11 @@
         "cipher": "TLS_AES_256_GCM_SHA384",
         "peer": {
           "issuer": "CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1,O=DigiCert Inc,C=US",
-          "not_after": "2027-06-16T23:59:59Z",
-          "not_before": "2026-11-30T00:00:00Z",
-          "serial": "1ae3220a5f0e2a13d33ac781872ddc2",
-          "sha256": "23bc6d75dc46af8231768b8a439627c3acd08ee88d386adf8775ab47eea8a25a",
-          "subject": "CN=sfdc-yfeipo.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
+          "not_after": "2027-02-25T23:59:59Z",
+          "not_before": "2026-08-11T00:00:00Z",
+          "serial": "6206267ad7f897734c56392e1c87d0c",
+          "sha256": "9fecca506fcf6e3eaa90606827acebb963ba51f1057dfe38808347f518061137",
+          "subject": "CN=sfdc-8tgtt5.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
         },
         "protocol": "TLSv1.3",
         "verified": true
@@ -411,27 +450,27 @@
     },
     {
       "attempt": 1,
-      "bytes": 11142802,
-      "fetched_at": "2026-12-15T20:13:14Z",
+      "bytes": 11143670,
+      "fetched_at": "2026-12-16T14:00:41Z",
       "headers": {
         "content-type": "text/csv; charset=UTF-8",
-        "last-modified": "Tue, 15 Dec 2026 20:13:18 GMT",
+        "last-modified": "Wed, 16 Dec 2026 14:00:46 GMT",
         "server": "sfdcedge"
       },
       "http_status": 200,
       "http_version": 11,
       "ok": true,
-      "sha256": "3ecbb732a73869b3473ce47ecaa56c256b65a44e8c35e6ba9269090e73e48589",
+      "sha256": "2acd4c43f3469cef7f517a34c81a72f3547522cb497ff80cb9609a5fced41886",
       "tls": {
         "available": true,
         "cipher": "TLS_AES_256_GCM_SHA384",
         "peer": {
           "issuer": "CN=DigiCert Global G2 TLS RSA SHA256 2020 CA1,O=DigiCert Inc,C=US",
-          "not_after": "2027-06-16T23:59:59Z",
-          "not_before": "2026-11-30T00:00:00Z",
-          "serial": "1ae3220a5f0e2a13d33ac781872ddc2",
-          "sha256": "23bc6d75dc46af8231768b8a439627c3acd08ee88d386adf8775ab47eea8a25a",
-          "subject": "CN=sfdc-yfeipo.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
+          "not_after": "2027-02-25T23:59:59Z",
+          "not_before": "2026-08-11T00:00:00Z",
+          "serial": "6206267ad7f897734c56392e1c87d0c",
+          "sha256": "9fecca506fcf6e3eaa90606827acebb963ba51f1057dfe38808347f518061137",
+          "subject": "CN=sfdc-8tgtt5.edge.my.salesforce-sites.com,O=Salesforce\\, Inc.,L=San Francisco,ST=California,C=US"
         },
         "protocol": "TLSv1.3",
         "verified": true
@@ -442,13 +481,12 @@
     {
       "attempt": 1,
       "bytes": 5652,
-      "fetched_at": "2026-12-15T20:13:20Z",
+      "fetched_at": "2026-12-16T14:00:47Z",
       "headers": {
         "content-length": "5652",
         "content-type": "application/vnd.ms-cab-compressed",
         "etag": "\"7e83fa3dbd60dd1:0\"",
-        "last-modified": "Tue, 20 Oct 2026 18:02:59 GMT",
-        "server": "nginx"
+        "last-modified": "Tue, 20 Oct 2026 18:02:59 GMT"
       },
       "http_status": 200,
       "http_version": 11,
@@ -461,10 +499,10 @@
     {
       "attempt": 1,
       "bytes": 1338990,
-      "fetched_at": "2026-12-15T20:13:20Z",
+      "fetched_at": "2026-12-16T14:00:47Z",
       "headers": {
         "content-type": "text/plain; charset=\"UTF-8\"",
-        "etag": "W/\"1797343628-gzip\"",
+        "etag": "W/\"1797427459-gzip\"",
         "server": "Apache"
       },
       "http_status": 200,
@@ -491,7 +529,7 @@
     {
       "attempt": 1,
       "bytes": 91960,
-      "fetched_at": "2026-12-15T20:13:21Z",
+      "fetched_at": "2026-12-16T14:00:49Z",
       "headers": {
         "content-type": "text/plain; charset=utf-8"
       },
@@ -519,7 +557,7 @@
     {
       "attempt": 1,
       "bytes": 668296,
-      "fetched_at": "2026-12-15T20:13:24Z",
+      "fetched_at": "2026-12-16T14:00:49Z",
       "headers": {
         "content-type": "text/plain; charset=utf-8"
       },
@@ -547,7 +585,7 @@
     {
       "attempt": 1,
       "bytes": 13661942,
-      "fetched_at": "2026-12-15T20:13:27Z",
+      "fetched_at": "2026-12-16T14:01:06Z",
       "headers": {
         "content-type": "application/x-gzip",
         "etag": "W/\"e10ac3aadec5f20c19cf766e39be138a95a6e4165bd2e635dae900ff3ade1283\""
@@ -574,7 +612,7 @@
       "url": "https://codeload.github.com/apple-oss-distributions/security_certificates/tar.gz/686038f6795fcc88f51b86f98f8286dadf678fc1"
     }
   ],
-  "generated_at": "2026-12-15T20:13:10Z",
+  "generated_at": "2026-12-16T14:00:25Z",
   "library": {
     "count": 325,
     "sha256": "0b85d837a67c7152ec7ef532fd81262a292de53685f9252b28be947574ce6f7a"
@@ -595,7 +633,7 @@
       "bytes": 13661942,
       "content_length": "",
       "etag": "W/\"e10ac3aadec5f20c19cf766e39be138a95a6e4165bd2e635dae900ff3ade1283\"",
-      "fetched_at": "2026-12-15T20:13:27Z",
+      "fetched_at": "2026-12-16T14:01:06Z",
       "last_modified": "",
       "method": "GET",
       "revision": "686038f6795fcc88f51b86f98f8286dadf678fc1",
@@ -603,22 +641,33 @@
       "url": "https://codeload.github.com/apple-oss-distributions/security_certificates/tar.gz/686038f6795fcc88f51b86f98f8286dadf678fc1"
     },
     "ccadb_all_records": {
-      "bytes": 11142802,
+      "bytes": 11143670,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T20:13:14Z",
-      "last_modified": "Tue, 15 Dec 2026 20:13:18 GMT",
+      "fetched_at": "2026-12-16T14:00:41Z",
+      "last_modified": "Wed, 16 Dec 2026 14:00:46 GMT",
       "method": "GET",
       "revision": "",
-      "sha256": "3ecbb732a73869b3473ce47ecaa56c256b65a44e8c35e6ba9269090e73e48589",
+      "sha256": "2acd4c43f3469cef7f517a34c81a72f3547522cb497ff80cb9609a5fced41886",
       "url": "https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatv4"
+    },
+    "ccadb_api_total": {
+      "bytes": 97619,
+      "content_length": "",
+      "etag": "",
+      "fetched_at": "2026-12-16T14:00:40Z",
+      "last_modified": "",
+      "method": "POST",
+      "revision": "",
+      "sha256": "234676cce9cf08899bba926c78b9cc50c7858bec6ce7c8a2f8cc764b062d1fc3",
+      "url": "https://ccadb.my.site.com/services/apexrest/v1/allcertificaterecords"
     },
     "ccadb_removed": {
       "bytes": 63730,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T20:13:13Z",
-      "last_modified": "Tue, 15 Dec 2026 20:13:13 GMT",
+      "fetched_at": "2026-12-16T14:00:41Z",
+      "last_modified": "Wed, 16 Dec 2026 14:00:41 GMT",
       "method": "GET",
       "revision": "",
       "sha256": "17e33221413a05de9c6d8d4f9ebc8cb5461ae2d29d78b2f7d224d539f36094b1",
@@ -628,7 +677,7 @@
       "bytes": 668296,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T20:13:24Z",
+      "fetched_at": "2026-12-16T14:00:49Z",
       "last_modified": "",
       "method": "GET",
       "revision": "772326f1d2236239f1151db50138c5dbd1fc67f0",
@@ -639,7 +688,7 @@
       "bytes": 91960,
       "content_length": "",
       "etag": "",
-      "fetched_at": "2026-12-15T20:13:21Z",
+      "fetched_at": "2026-12-16T14:00:49Z",
       "last_modified": "",
       "method": "GET",
       "revision": "772326f1d2236239f1151db50138c5dbd1fc67f0",
@@ -649,8 +698,8 @@
     "mozilla_nss": {
       "bytes": 1338990,
       "content_length": "",
-      "etag": "W/\"1797343628-gzip\"",
-      "fetched_at": "2026-12-15T20:13:20Z",
+      "etag": "W/\"1797427459-gzip\"",
+      "fetched_at": "2026-12-16T14:00:47Z",
       "last_modified": "",
       "method": "GET",
       "revision": "51de121838451145b3e9c29d40ad8bbea66d32d6",
@@ -660,7 +709,7 @@
     "onecrl": {
       "bytes": 394701,
       "etag": "1796664095215",
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:41Z",
       "metadata_url": "https://firefox.settings.services.mozilla.com/v1/buckets/security-state/collections/onecrl",
       "root_sha256": "c8a80e9afaef4e219b6fb5d7a71d0f101223bac5001ac28f9b0d43dc59a106db",
       "sha256": "72e15b67d1bb08bde432e6b37cee9c7dd129e7b41f615a4c792dab28d4d574b3",
@@ -671,7 +720,7 @@
       "bytes": 3017,
       "content_length": "1079",
       "etag": "\"1797292806966\"",
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:41Z",
       "last_modified": "Tue, 15 Dec 2026 00:00:06 GMT",
       "method": "GET",
       "revision": "",
@@ -682,7 +731,7 @@
       "bytes": 5279,
       "content_length": "5279",
       "etag": "\"558d6e237e33fa3c430f1cd009094baf\"",
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:41Z",
       "last_modified": "Sun, 06 Dec 2026 00:28:45 GMT",
       "method": "GET",
       "revision": "",
@@ -693,7 +742,7 @@
       "bytes": 79048,
       "content_length": "79048",
       "etag": "\"5cd2958bf575dd1:0\"",
-      "fetched_at": "2026-12-15T20:13:13Z",
+      "fetched_at": "2026-12-16T14:00:40Z",
       "last_modified": "Mon, 16 Nov 2026 18:08:56 GMT",
       "method": "GET",
       "revision": "",
@@ -704,7 +753,7 @@
       "bytes": 5652,
       "content_length": "5652",
       "etag": "\"7e83fa3dbd60dd1:0\"",
-      "fetched_at": "2026-12-15T20:13:20Z",
+      "fetched_at": "2026-12-16T14:00:47Z",
       "last_modified": "Tue, 20 Oct 2026 18:02:59 GMT",
       "method": "GET",
       "revision": "",
@@ -871,9 +920,9 @@
       "id": "ccadb_all_v4",
       "label": "CCADB All Certificate Records v4",
       "metadata": {
-        "bytes": 11142802,
+        "bytes": 11143670,
         "entries_added": 0,
-        "sha256": "3ecbb732a73869b3473ce47ecaa56c256b65a44e8c35e6ba9269090e73e48589",
+        "sha256": "2acd4c43f3469cef7f517a34c81a72f3547522cb497ff80cb9609a5fced41886",
         "url": "https://ccadb.my.salesforce-sites.com/ccadb/AllCertificateRecordsCSVFormatv4"
       },
       "ok": true,

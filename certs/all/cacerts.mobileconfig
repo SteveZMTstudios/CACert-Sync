@@ -15214,7 +15214,7 @@
 	<key>PayloadDisplayName</key>
 	<string>CACert-Sync Trusted Root CAs</string>
 	<key>PayloadDescription</key>
-	<string>Trusted Root CA certificates aggregated by CACert-Sync (325 roots, updated 2026-12-15 20:13:29 UTC).</string>
+	<string>Trusted Root CA certificates aggregated by CACert-Sync (325 roots, updated 2026-12-16 14:01:07 UTC).</string>
 	<key>PayloadIdentifier</key>
 	<string>top.stevezmt.cacert-sync.rootca</string>
 	<key>PayloadScope</key>
@@ -15222,7 +15222,7 @@
 	<key>PayloadType</key>
 	<string>Configuration</string>
 	<key>PayloadUUID</key>
-	<string>f59ec2b4-42c4-5f50-b4e4-c3cd2dbc2c5c</string>
+	<string>22c949c1-b64f-5b89-ada4-b77b1268bc63</string>
 	<key>PayloadVersion</key>
 	<integer>1</integer>
 	<key>TargetDeviceType</key>
