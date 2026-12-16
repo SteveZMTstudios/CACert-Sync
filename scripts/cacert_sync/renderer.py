@@ -14,6 +14,9 @@ from lxml import etree
 from .models import CertificateIdentity
 
 
+CATALOG_NAMESPACE = "https://ca-update.stevezmt.top/ns/catalog"
+_CATALOG_XSI_NAMESPACE = "http://www.w3.org/2001/XMLSchema-instance"
+
 _SOURCE_LABELS = {
     "mozilla": "Mozilla NSS",
     "chrome": "Chrome Root Store",
@@ -236,12 +239,24 @@ class PageRenderer:
         # Render the static catalog as XML with an XSLT stylesheet. Clients with
         # native XSLT or the vendored polyfill transform catalog.xsl themselves.
         catalog_root = etree.Element(
-            "catalog",
+            f"{{{CATALOG_NAMESPACE}}}catalog",
+            nsmap={
+                None: CATALOG_NAMESPACE,
+                "xsi": _CATALOG_XSI_NAMESPACE,
+            },
             generated=current_date,
             count=str(len(index_records)),
         )
+        catalog_root.set(
+            f"{{{_CATALOG_XSI_NAMESPACE}}}schemaLocation",
+            f"{CATALOG_NAMESPACE} catalog.xsd",
+        )
         for rec in index_records:
-            cert_el = etree.SubElement(catalog_root, "certificate", id=rec["id"])
+            cert_el = etree.SubElement(
+                catalog_root,
+                f"{{{CATALOG_NAMESPACE}}}certificate",
+                id=rec["id"],
+            )
             for tag, value in (
                 ("name", rec["name"]),
                 ("issuer", rec["issuer"]),
@@ -252,7 +267,7 @@ class PageRenderer:
                 ("sha256", rec["sha256"]),
                 ("spkiSha256", rec["spkiSha256"]),
             ):
-                child = etree.SubElement(cert_el, tag)
+                child = etree.SubElement(cert_el, f"{{{CATALOG_NAMESPACE}}}{tag}")
                 child.text = str(value)
 
         # Chrome 158 (2026-11-17) removed native XSLT. Browsers that still have
@@ -288,15 +303,28 @@ class PageRenderer:
         catalog_dir = output_json_path.parent
         catalog_xml_path = catalog_dir / "catalog.xml"
         catalog_xsl_path = catalog_dir / "catalog.xsl"
+        catalog_xsd_path = catalog_dir / "catalog.xsd"
         catalog_xml_path.write_bytes(catalog_xml)
 
         xsl_source = self._template_path.parent / "catalog.xsl"
         catalog_xsl_path.write_bytes(xsl_source.read_bytes())
+        xsd_source = self._template_path.parent / "certificates.xsd"
+        if not xsd_source.exists():
+            raise ValueError(f"catalog schema template missing: {xsd_source}")
+        catalog_xsd_path.write_bytes(xsd_source.read_bytes())
+        try:
+            catalog_schema = etree.XMLSchema(etree.parse(str(catalog_xsd_path)))
+            catalog_doc = etree.parse(str(catalog_xml_path))
+            if not catalog_schema.validate(catalog_doc):
+                errors = "; ".join(str(err) for err in catalog_schema.error_log)
+                raise ValueError(f"catalog XML failed XSD validation: {errors}")
+        except (etree.XMLSyntaxError, etree.XMLSchemaParseError) as exc:
+            raise ValueError(f"catalog schema/XML parse failed: {exc}") from exc
         # Static XHTML rendering of the catalog: valid XHTML 1.0 Transitional,
         # responsive via the shared stylesheet, independent of browser XSLT.
         try:
             catalog_transform = etree.XSLT(etree.parse(str(catalog_xsl_path)))
-            catalog_html = str(catalog_transform(etree.ElementTree(catalog_root)))
+            catalog_html = str(catalog_transform(catalog_doc))
         except Exception as exc:
             raise ValueError(f"catalog XSLT transform failed: {exc}") from exc
         (catalog_dir / "catalog.html").write_text(catalog_html, encoding="utf-8")

@@ -236,6 +236,7 @@ def _iter_published_files(stage_certs: Path, stage_html: Path) -> Iterable[Path]
         "index.js",
         "catalog.xml",
         "catalog.xsl",
+        "catalog.xsd",
         "catalog.html",
     ):
         candidate = stage_certs / name

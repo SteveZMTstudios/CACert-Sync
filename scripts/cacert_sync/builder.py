@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from asn1crypto import cms
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from lxml import etree
 
 from .models import CertificateIdentity
 from .ccadb import (
@@ -39,7 +40,7 @@ from .provenance import (
     library_digest,
     write_evidence,
 )
-from .renderer import PageRenderer, validate_html401_transitional
+from .renderer import CATALOG_NAMESPACE, PageRenderer, validate_html401_transitional
 from .revocation import (
     RevocationStore,
     verify_and_extract_cab_stl,
@@ -287,11 +288,27 @@ def audit_staging(
         staging_certs_dir / "index.js",
         staging_certs_dir / "catalog.xml",
         staging_certs_dir / "catalog.xsl",
+        staging_certs_dir / "catalog.xsd",
         staging_certs_dir / "catalog.html",
     ]
     for artifact in required_artifacts:
         if not artifact.exists() or artifact.stat().st_size == 0:
             raise BuildAuditError(f"Promised staged artifact missing or empty: {artifact.name}")
+
+    catalog_xml_path = staging_certs_dir / "catalog.xml"
+    catalog_xsd_path = staging_certs_dir / "catalog.xsd"
+    try:
+        catalog_schema = etree.XMLSchema(etree.parse(str(catalog_xsd_path)))
+        catalog_doc = etree.parse(str(catalog_xml_path))
+    except (etree.XMLSyntaxError, etree.XMLSchemaParseError) as exc:
+        raise BuildAuditError(f"Static catalog XML/schema parse failed: {exc}") from exc
+    if not catalog_schema.validate(catalog_doc):
+        errors = "; ".join(str(err) for err in catalog_schema.error_log)
+        raise BuildAuditError(f"Static catalog XSD validation failed: {errors}")
+    catalog_root = catalog_doc.getroot()
+    catalog_certs = catalog_root.findall(f"{{{CATALOG_NAMESPACE}}}certificate")
+    if catalog_root.get("count") != str(len(catalog_certs)):
+        raise BuildAuditError("Static catalog count attribute does not match certificate elements")
 
     _audit_aggregate_consistency(staging_certs_dir / "all", pem_blocks)
 

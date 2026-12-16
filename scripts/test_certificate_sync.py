@@ -53,7 +53,7 @@ from cacert_sync.provenance import (  # noqa: E402
     sha256_hex,
     write_evidence,
 )
-from cacert_sync.renderer import PageRenderer, validate_html401_transitional  # noqa: E402
+from cacert_sync.renderer import CATALOG_NAMESPACE, PageRenderer, validate_html401_transitional  # noqa: E402
 from cacert_sync.revocation import RevocationStore, _verify_pkcs7_signature, parse_windows_authroot_disabled_hashes, parse_windows_stl_hashes, verify_and_extract_cab_stl, verify_and_extract_cab_stl_details  # noqa: E402
 from cacert_sync.sources import (
     _fetch_verified_windows_crt,
@@ -1017,26 +1017,48 @@ class SecurityRegressionTests(unittest.TestCase):
 
         catalog_xml = out_json.parent / "catalog.xml"
         catalog_xsl = out_json.parent / "catalog.xsl"
+        catalog_xsd = out_json.parent / "catalog.xsd"
         self.assertTrue(catalog_xml.exists())
         self.assertTrue(catalog_xsl.exists())
+        self.assertTrue(catalog_xsd.exists())
+        self.assertEqual(
+            catalog_xsd.read_bytes(),
+            (ROOT_DIR / "templates" / "certificates.xsd").read_bytes(),
+        )
         xml_text = catalog_xml.read_text(encoding="utf-8")
         self.assertIn('type="text/xsl" href="catalog.xsl"', xml_text)
         self.assertIn('src="../assets/vendor/xslt-polyfill.min.js"', xml_text)
+        self.assertIn(f'xmlns="{CATALOG_NAMESPACE}"', xml_text)
+        self.assertIn(
+            f'xsi:schemaLocation="{CATALOG_NAMESPACE} catalog.xsd"',
+            xml_text,
+        )
         self.assertIn('xmlns="http://www.w3.org/1999/xhtml"', xml_text)
         polyfill = ROOT_DIR / "assets" / "vendor" / "xslt-polyfill.min.js"
         self.assertTrue(polyfill.exists())
         self.assertGreater(polyfill.stat().st_size, 500_000)
-        catalog_root = etree.fromstring(catalog_xml.read_bytes())
-        self.assertEqual(catalog_root.tag, "catalog")
+        catalog_doc = etree.parse(str(catalog_xml))
+        catalog_root = catalog_doc.getroot()
+        self.assertEqual(catalog_root.tag, f"{{{CATALOG_NAMESPACE}}}catalog")
         self.assertEqual(catalog_root.get("count"), "1")
-        self.assertEqual(catalog_root.findtext("certificate/name"), cert.display_name)
-        transformed = etree.XSLT(etree.parse(str(catalog_xsl)))(etree.ElementTree(catalog_root))
+        self.assertEqual(
+            catalog_root.findtext(f"{{{CATALOG_NAMESPACE}}}certificate/{{{CATALOG_NAMESPACE}}}name"),
+            cert.display_name,
+        )
+        self.assertEqual(
+            catalog_root.findtext(f"{{{CATALOG_NAMESPACE}}}certificate/{{{CATALOG_NAMESPACE}}}sha256"),
+            cert.sha256,
+        )
+        schema = etree.XMLSchema(etree.parse(str(catalog_xsd)))
+        self.assertTrue(schema.validate(catalog_doc), str(schema.error_log))
+        transformed = etree.XSLT(etree.parse(str(catalog_xsl)))(catalog_doc)
         transformed_xhtml = str(transformed)
         self.assertIn("XHTML 1.0 Transitional", transformed_xhtml)
         self.assertIn('xmlns="http://www.w3.org/1999/xhtml"', transformed_xhtml)
         self.assertIn('name="viewport"', transformed_xhtml)
         self.assertNotIn('xmlns=""', transformed_xhtml)
         self.assertIn('class="ios-nav-btn-left"', transformed_xhtml)
+        self.assertIn('id="cert_0"', transformed_xhtml)
         self.assertNotIn("xslt-polyfill", transformed_xhtml)
         self.assertEqual(catalog_html.read_text(encoding="utf-8"), transformed_xhtml)
         records = json.loads(out_json.read_text(encoding="utf-8"))
