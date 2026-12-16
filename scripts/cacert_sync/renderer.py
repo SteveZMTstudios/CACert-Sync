@@ -292,3 +292,11 @@ class PageRenderer:
 
         xsl_source = self._template_path.parent / "catalog.xsl"
         catalog_xsl_path.write_bytes(xsl_source.read_bytes())
+        # Static XHTML rendering of the catalog: valid XHTML 1.0 Transitional,
+        # responsive via the shared stylesheet, independent of browser XSLT.
+        try:
+            catalog_transform = etree.XSLT(etree.parse(str(catalog_xsl_path)))
+            catalog_html = str(catalog_transform(etree.ElementTree(catalog_root)))
+        except Exception as exc:
+            raise ValueError(f"catalog XSLT transform failed: {exc}") from exc
+        (catalog_dir / "catalog.html").write_text(catalog_html, encoding="utf-8")

@@ -1012,7 +1012,8 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertIn("Quoted &quot;CA&quot; &lt;Test&gt; &amp; Co.", html_text)
         self.assertTrue(out_json.exists())
         self.assertTrue(out_js.exists())
-        self.assertFalse((out_json.parent / "catalog.html").exists())
+        catalog_html = out_json.parent / "catalog.html"
+        self.assertTrue(catalog_html.exists())
 
         catalog_xml = out_json.parent / "catalog.xml"
         catalog_xsl = out_json.parent / "catalog.xsl"
@@ -1030,11 +1031,14 @@ class SecurityRegressionTests(unittest.TestCase):
         self.assertEqual(catalog_root.get("count"), "1")
         self.assertEqual(catalog_root.findtext("certificate/name"), cert.display_name)
         transformed = etree.XSLT(etree.parse(str(catalog_xsl)))(etree.ElementTree(catalog_root))
-        transformed_html = str(transformed)
-        self.assertIn("HTML 4.01 Transitional", transformed_html)
-        self.assertIn('class="ios-nav-btn-left"', transformed_html)
-        self.assertNotIn("xslt-polyfill", transformed_html)
-        self.assertEqual(validate_html401_transitional(transformed_html), [])
+        transformed_xhtml = str(transformed)
+        self.assertIn("XHTML 1.0 Transitional", transformed_xhtml)
+        self.assertIn('xmlns="http://www.w3.org/1999/xhtml"', transformed_xhtml)
+        self.assertIn('name="viewport"', transformed_xhtml)
+        self.assertNotIn('xmlns=""', transformed_xhtml)
+        self.assertIn('class="ios-nav-btn-left"', transformed_xhtml)
+        self.assertNotIn("xslt-polyfill", transformed_xhtml)
+        self.assertEqual(catalog_html.read_text(encoding="utf-8"), transformed_xhtml)
         records = json.loads(out_json.read_text(encoding="utf-8"))
         self.assertEqual(records[0]["sha256"], cert.sha256)
 

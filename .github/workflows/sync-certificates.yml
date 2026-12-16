@@ -112,6 +112,7 @@ jobs:
             certs/index.js
             certs/catalog.xml
             certs/catalog.xsl
+            certs/catalog.html
             certs/provenance/evidence.json
             certs/provenance/timestamp.tsr
             certs/provenance/timestamp.json
@@ -235,6 +236,7 @@ jobs:
             certs/index.js
             certs/catalog.xml
             certs/catalog.xsl
+            certs/catalog.html
             certs/provenance/evidence.json
             certs/provenance/timestamp.tsr
             certs/provenance/timestamp.json
