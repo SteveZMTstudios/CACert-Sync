@@ -1,10 +1,10 @@
 {
   "authority": "http://timestamp.digicert.com",
   "binding": "certs/provenance/timestamp-request.json",
-  "binding_sha256": "b318412f501e93ee16024fef8a5679ad144605f937bde257707c57e3f78a477f",
+  "binding_sha256": "bfe109c28663fe9fde5ef596772edb9a2e6f9e6e2ddb104936845e0c14fd1fbb",
   "schema": "cacert-sync/timestamp/v1",
-  "timestamp": "Dec 16 14:01:09 2026 GMT",
+  "timestamp": "Dec 23 14:03:52 2026 GMT",
   "token": "certs/provenance/timestamp.tsr",
-  "token_sha256": "d2e3dae038e520a71ce612e2cb3b055be42a3df5291630352d9e640b486c7ba6",
+  "token_sha256": "839ad8a02d8e7b70237db1d4f4e257e4dddbd629ba3788f93e19e6ec49128565",
   "verified": true
 }

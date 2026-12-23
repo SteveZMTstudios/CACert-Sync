@@ -1,6 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <?xml-stylesheet type="text/xsl" href="catalog.xsl"?>
-<catalog xmlns="https://ca-update.stevezmt.top/ns/catalog" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" generated="2026-12-16" count="325" xsi:schemaLocation="https://ca-update.stevezmt.top/ns/catalog catalog.xsd">
+<catalog xmlns="https://ca-update.stevezmt.top/ns/catalog" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" generated="2026-12-23" count="325" xsi:schemaLocation="https://ca-update.stevezmt.top/ns/catalog catalog.xsd">
   <script xmlns="http://www.w3.org/1999/xhtml" src="../assets/vendor/xslt-polyfill.min.js"> </script>
   <certificate id="cert_0">
     <name>A-Trust-Root-07</name>
